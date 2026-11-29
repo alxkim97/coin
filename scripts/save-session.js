@@ -73,7 +73,7 @@ async function main() {
   const { data: own, error: ownErr } = await supa.from('coin_transactions').select('id').eq('user_id', data.user.id).limit(1)
   if (ownErr) throw ownErr
   if (own.length) {
-    await supa.auth.signOut()
+    await supa.auth.signOut({ scope: 'local' })
     console.error(`${data.user.email} has its own transactions — that looks like your main account. Not saved.`)
     console.error('Sign in with the separate helper account instead (Settings → Claude access).')
     process.exit(1)

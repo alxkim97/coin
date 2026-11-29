@@ -27,7 +27,7 @@ export async function signUp(email, password) {
 }
 
 export async function signOut() {
-  await supa.auth.signOut()
+  await supa.auth.signOut({ scope: 'local' })
 }
 
 export async function updateEmail(newEmail) {
