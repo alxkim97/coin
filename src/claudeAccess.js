@@ -35,11 +35,14 @@ async function undoEntry(entry) {
   await markDelegateLogUndone(entry.id)
 }
 
+const LOG_PAGE_SIZE = 10
+let logPage = 0
+
 export async function renderClaudeAccess(el, { onChanged }) {
   el.innerHTML = '<div class="ca-dim">Loading…</div>'
   let delegates, log
   try {
-    ;[delegates, log] = await Promise.all([fetchDelegates(), fetchDelegateLog(30)])
+    ;[delegates, log] = await Promise.all([fetchDelegates(), fetchDelegateLog(300)])
   } catch {
     el.innerHTML = `<div class="ca-dim">Not set up yet — run the "Claude access" SQL from SUPABASE-SETUP.md in Supabase first.</div>`
     return
@@ -67,6 +70,9 @@ export async function renderClaudeAccess(el, { onChanged }) {
   }
 
   const open = isEditWindowOpen(d)
+  const pageCount = Math.max(1, Math.ceil(log.length / LOG_PAGE_SIZE))
+  logPage = Math.min(logPage, pageCount - 1)
+  const pageRows = log.slice(logPage * LOG_PAGE_SIZE, (logPage + 1) * LOG_PAGE_SIZE)
   el.innerHTML = `
     <div class="ca-head"><div><div class="ca-label">Helper account</div><div class="ca-strong">${escapeHtml(d.delegate_email)}</div></div>
       <button class="btn danger ca-btn" id="caRemove">Disconnect</button></div>
@@ -87,12 +93,20 @@ export async function renderClaudeAccess(el, { onChanged }) {
          </div>`}
 
     <div class="ca-label" style="margin-top:16px">Claude activity</div>
-    ${log.length ? `<div class="ca-log">${log.map(entry => `
+    ${log.length ? `<div class="ca-log">${pageRows.map(entry => `
       <div class="ca-log-row">
         <div class="ca-log-main"><div>${describe(entry)}</div><div class="ca-dim">${new Date(entry.created_at).toLocaleString('en-GB', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}</div></div>
         ${entry.undone_at ? '<span class="ca-dim">Undone</span>' : `<button class="btn secondary ca-btn ca-undo" data-id="${entry.id}">Undo</button>`}
-      </div>`).join('')}</div>` : '<div class="ca-dim">No direct changes yet.</div>'}
+      </div>`).join('')}</div>
+      ${pageCount > 1 ? `<div class="ca-pager">
+        <button class="btn secondary ca-btn" id="caNewer" ${logPage === 0 ? 'disabled' : ''}>Newer</button>
+        <span class="ca-dim">Page ${logPage + 1} of ${pageCount}</span>
+        <button class="btn secondary ca-btn" id="caOlder" ${logPage >= pageCount - 1 ? 'disabled' : ''}>Older</button>
+      </div>` : ''}` : '<div class="ca-dim">No direct changes yet.</div>'}
   `
+
+  el.querySelector('#caNewer')?.addEventListener('click', () => { logPage--; rerender() })
+  el.querySelector('#caOlder')?.addEventListener('click', () => { logPage++; rerender() })
 
   el.querySelector('#caRemove').onclick = async () => {
     if (!(await confirmDialog(`Disconnect ${d.delegate_email}? It loses all access immediately. Its activity log stays here.`, 'Disconnect', true))) return
