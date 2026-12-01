@@ -7,7 +7,7 @@ import { savePlan } from '../supabase.js'
 import { netWorthTimeline } from '../analysisData.js'
 import { icon } from '../icons.js'
 import { headHtml, kpiHtml, cardHtml, segHtml, wireSeg, barHtml, statusClass, renderChart, baseOptions, chartTheme, cssVar, shortMonth, catBadge } from './ui.js'
-import { planModel, planYears, renoStatus, livingMonth, upcoming, keyOf, addMonthsKey, monthsBetween } from '../planData.js'
+import { planModel, planYears, renoStatus, livingMonth, upcoming, keyOf, addMonthsKey, monthsBetween, checkinKey } from '../planData.js'
 
 let livingWhich = 'this' // 'this' | 'last'
 let editing = false
@@ -33,7 +33,7 @@ function renderPlan(container, opts) {
   const today = new Date()
   const m = planModel({ plan, budgets, recurring, events, networth, today })
   const years = planYears(m.base)
-  const reno = renoStatus({ plan, txns, events, today })
+  const reno = renoStatus({ plan, txns, events, recurring, today })
   const thisKey = keyOf(today)
   const livingKey = livingWhich === 'last' ? addMonthsKey(thisKey, -1) : thisKey
   const living = livingMonth(budgets, txns, livingKey)
@@ -43,7 +43,7 @@ function renderPlan(container, opts) {
   const floor = Number(plan.cash_floor) || 0
   const monthNo = Math.min(m.months, Math.max(0, monthsBetween(m.startKey, thisKey) + 1))
   const latest = m.latest
-  const planAtLatest = latest ? m.base.find(r => r.key === latest.date.slice(0, 7)) : null
+  const planAtLatest = latest ? m.planAt(latest.date) : null
   const endRow = m.base.at(-1)
 
   container.innerHTML = `
@@ -62,7 +62,7 @@ function renderPlan(container, opts) {
         sub: `Lowest ahead: <span class="${m.lowest.cash < floor ? 'neg' : ''}">${money(m.lowest.cash)} in ${monthName(m.lowest.key)}</span>` })
         : kpiHtml({ kind: 'info', icon: 'shield', label: 'Cash vs floor', value: '—', sub: 'log a net-worth check-in' })}
       ${kpiHtml({ kind: 'info', icon: 'flag', label: 'Net worth vs plan', value: latest ? money(latest.total) : '—',
-        sub: planAtLatest ? `${signed(latest.total - planAtLatest.nw)} vs plan for ${shortMonth(planAtLatest.key)} · ${monthName(m.endKey)}: ${money(endRow.nw)}` : `Plan for ${monthName(m.endKey)}: ${money(endRow.nw)}` })}
+        sub: planAtLatest ? `${Math.abs(latest.total - planAtLatest.nw) < 1 ? 'On plan' : signed(latest.total - planAtLatest.nw) + ' vs plan'} for ${shortMonth(planAtLatest.key)} · ${monthName(m.endKey)}: ${money(endRow.nw)}` : `Plan for ${monthName(m.endKey)}: ${money(endRow.nw)}` })}
     </div>
 
     <div class="d-row r-21 stretch">
@@ -129,7 +129,7 @@ function renderPlan(container, opts) {
           <div class="d-res-row"><span class="l">Last investment logged</span><span class="v ${invest.stale ? 'warn' : ''}">${invest.last ? `${new Date(invest.last.date + 'T00:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })} · ${money(invest.last.amount)}` : 'none yet'}</span></div>
           <div class="d-res-row"><span class="l">Invested · now → ${shortMonth(m.endKey)}</span><span class="v">${latest ? money(latest.invested) : '—'} → <span class="gold">${money(endRow.invested)}</span></span></div>
           <div class="d-res-row"><span class="l">Insurance value · now → ${shortMonth(m.endKey)}</span><span class="v">${latest ? money(latest.insurance) : '—'} → <span class="gold">${money(endRow.insurance)}</span></span></div>
-          ${invest.stale ? `<div class="d-note" style="margin-top:8px">No investment logged for ${invest.days} days. Restart the monthly debits, or log the ones that ran.</div>` : ''}` })}
+          ${invest.onHold ? `<div class="d-note" style="margin-top:8px">Investing is on hold: no monthly debit and no step-up in the plan. Add an Investment bill when you restart.</div>` : invest.stale ? `<div class="d-note" style="margin-top:8px">No investment logged for ${invest.days} days. Restart the monthly debits, or log the ones that ran.</div>` : ''}` })}
       </div>
     </div>
   `
@@ -153,7 +153,8 @@ function investingStatus({ recurring, events, txns, model, today }) {
   const inv = (txns || []).filter(t => t.type === 'expense' && t.category === 'Investment').sort((a, b) => b.date.localeCompare(a.date))
   const last = inv[0] || null
   const days = last ? Math.floor((today - new Date(last.date + 'T00:00:00')) / 86400000) : null
-  return { now, steps, last, days, stale: days != null && days > 40, model }
+  const onHold = now === 0 && !steps.length
+  return { now, steps, last, days, onHold, stale: !onHold && days != null && days > 40, model }
 }
 
 const pct = (v, cap) => cap ? Math.max(0, Math.min(100, v / cap * 100)).toFixed(1) : 0
@@ -171,7 +172,7 @@ function drawChart(container, m, floor) {
     for (const r of m.forecast) { const i = idx(r.key); if (i >= 0) fc[i] = r.cash }
   }
   const dots = keys.map(() => null)
-  for (const c of m.checkins) { const i = idx(c.date.slice(0, 7)); if (i >= 0) dots[i] = c.cash }
+  for (const c of m.checkins) { const i = idx(checkinKey(c.date)); if (i >= 0) dots[i] = c.cash }
   const accent = cssVar('--accent'), gold = cssVar('--gold')
   const o = baseOptions()
   o.plugins.tooltip.callbacks = { label: ctx => ctx.parsed.y == null ? '' : ` ${ctx.dataset.label}: ${formatMoney(Math.round(ctx.parsed.y))}` }

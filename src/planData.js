@@ -71,7 +71,7 @@ export function billOccurrences(r, fromKey, toKey) {
 }
 
 export function livingLimits(budgets) {
-  const valid = new Set(EXPENSE_CATEGORIES.filter(c => !UNLIMITED_TYPES.has(c.type)).map(c => c.name))
+  const valid = new Set(EXPENSE_CATEGORIES.filter(c => !UNLIMITED_TYPES.has(c.type) && c.type !== 'Investment').map(c => c.name))
   return (budgets || []).filter(b => Number(b.monthly_limit) > 0 && valid.has(b.category))
 }
 
@@ -120,26 +120,39 @@ export function planOpen(plan) {
 
 // The plan as set at its start, plus a re-forecast from the latest check-in
 // (same rules, real starting balances) so you can see where you're heading.
+// The month-end a check-in stands for: one made in the first half of a month
+// (e.g. 1 Dec) is really the previous month's closing balance.
+export function checkinKey(date) {
+  const key = date.slice(0, 7)
+  return Number(date.slice(8, 10)) <= 15 ? addMonthsKey(key, -1) : key
+}
+
 export function planModel({ plan, budgets, recurring, events, networth, today = new Date() }) {
   const startKey = plan.start_month.slice(0, 7)
   const months = Number(plan.months) || 36
   const endKey = addMonthsKey(startKey, months - 1)
   const base = projectPlan({ plan, budgets, recurring, events, startKey, months, open: planOpen(plan) })
-  const checkins = netWorthTimeline(networth).filter(p => p.date.slice(0, 7) >= addMonthsKey(startKey, -1))
+  const checkins = netWorthTimeline(networth).filter(p => checkinKey(p.date) >= addMonthsKey(startKey, -1))
   const latest = netWorthTimeline(networth).at(-1) || null
   let forecast = []
   if (latest) {
-    // a check-in describes the end of its month's spending only roughly;
-    // treat it as the opening balance of the following month
-    const fStart = addMonthsKey(latest.date.slice(0, 7), 1)
+    // the check-in is the opening balance of the month after the one it closes
+    const fStart = addMonthsKey(checkinKey(latest.date), 1)
     const left = monthsBetween(fStart, endKey) + 1
-    if (left > 0 && fStart > startKey) {
+    if (left > 0 && fStart >= startKey) {
       forecast = projectPlan({ plan, budgets, recurring, events, startKey: fStart, months: left, open: { cash: latest.cash, invested: latest.invested, insurance: latest.insurance } })
     }
   }
   const ahead = forecast.length ? forecast : base.filter(r => r.key >= keyOf(today))
   const lowest = (ahead.length ? ahead : base).reduce((lo, r) => (r.cash < lo.cash ? r : lo))
-  return { startKey, endKey, months, open: planOpen(plan), base, forecast, checkins, latest, lowest }
+  const open = planOpen(plan)
+  // the plan's own figures for the month-end a check-in stands for
+  const planAt = (date) => {
+    const key = checkinKey(date)
+    if (key === addMonthsKey(startKey, -1)) return { key, cash: open.cash, nw: open.cash + open.invested + open.insurance }
+    return base.find(r => r.key === key) || null
+  }
+  return { startKey, endKey, months, open, base, forecast, checkins, latest, lowest, planAt }
 }
 
 // Plan years (12-month blocks from the plan's start)
@@ -156,13 +169,22 @@ export function planYears(rows) {
 
 // Reno against its cap: paid = Renovation transactions; still to come =
 // reno events from this month on.
-export function renoStatus({ plan, txns, events, today = new Date() }) {
+export function renoStatus({ plan, txns, events, recurring, today = new Date() }) {
   const paid = (txns || []).filter(t => t.type === 'expense' && t.category === 'Renovation').reduce((s, t) => s + Number(t.amount), 0)
   const fromKey = keyOf(today)
   const endKey = addMonthsKey(plan.start_month.slice(0, 7), (Number(plan.months) || 36) - 1)
   const sumRange = (ev, a, b) => { let s = 0; for (let k = a; k <= b; k = addMonthsKey(k, 1)) s += eventAmountFor(ev, k); return s }
   const steps = (events || []).filter(e => e.tag === 'reno')
     .map(ev => ({ ev, planned: -sumRange(ev, ev.start_month.slice(0, 7), endKey), toCome: -sumRange(ev, fromKey, endKey) }))
+  // Renovation bills still to pay (e.g. paying parents back) count against the cap
+  // too; once marked paid they show up in `paid` as Renovation transactions.
+  for (const r of (recurring || []).filter(b => b.category === 'Renovation')) {
+    const occ = billOccurrences(r, fromKey, endKey).filter(o => o.date >= r.next_due)
+    if (!occ.length) continue
+    const sum = occ.reduce((s, o) => s + o.amount, 0)
+    steps.push({ ev: { name: r.subcategory || 'Renovation bill', start_month: occ[0].date, frequency: 'once' }, planned: sum, toCome: sum })
+  }
+  steps.sort((x, y) => x.ev.start_month.localeCompare(y.ev.start_month))
   const toCome = steps.reduce((s, x) => s + x.toCome, 0)
   const cap = Number(plan.reno_cap) || 0
   return { paid, toCome, cap, total: paid + toCome, headroom: cap - paid - toCome, steps }

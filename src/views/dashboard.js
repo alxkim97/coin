@@ -297,7 +297,7 @@ function renderBillsDueWidgetBody(recurring) {
 function renderPlanWidgetBody(plan, budgets, txns, recurring, events) {
   const now = new Date()
   const living = livingMonth(budgets, txns, keyOf(now))
-  const reno = renoStatus({ plan, txns, events, today: now })
+  const reno = renoStatus({ plan, txns, events, recurring, today: now })
   const today = todayISO()
   const next = (recurring || []).filter(r => r.active && r.type === 'expense' && r.mode !== 'quick' && r.next_due && r.next_due >= today)
     .sort((a, b) => a.next_due.localeCompare(b.next_due))[0]
