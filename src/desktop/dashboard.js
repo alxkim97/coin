@@ -83,7 +83,8 @@ export function renderDashboardDesktop(container, opts) {
   const hidden = getHidden()
   const order = getOrder()
   const widgets = buildWidgets({ txns, budgets, activeBudgets, range, spentByCategory, spentByVendor, catRows, expense, networth, recurring, suggestions, goals })
-  const visibleOrder = customizing ? order : order.filter(id => !hidden.has(id))
+  // phone-only widgets (the phone's Plan card — the PC has the Plan page) are skipped here
+  const visibleOrder = (customizing ? order : order.filter(id => !hidden.has(id))).filter(id => widgets[id])
 
   const periodText = rangeLabel(year, month, range)
   const recent = sortByDateDesc(txns).slice(0, 8)

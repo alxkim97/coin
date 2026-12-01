@@ -1,5 +1,5 @@
 import { Chart } from 'chart.js'
-import { EXPENSE_CATEGORIES, BUDGET_TYPE_ORDER } from '../categories.js'
+import { EXPENSE_CATEGORIES, BUDGET_TYPE_ORDER, UNLIMITED_TYPES, categoryBudgetType } from '../categories.js'
 import { upsertBudget, savePushSubscription } from '../supabase.js'
 import { toast, formatMoney, monthLabel, suggestionBasis, urlBase64ToUint8Array, escapeHtml } from '../helpers.js'
 import { icon, categoryIcon } from '../icons.js'
@@ -65,7 +65,7 @@ function renderView(container, opts, { limits, byType, year, month }) {
   const budgeted = EXPENSE_CATEGORIES.map(c => c.name).filter(c => limits[c] > 0)
   const totalLimit = budgeted.reduce((s, c) => s + limits[c], 0)
   const totalSpent = budgeted.reduce((s, c) => s + (spent[c] || 0), 0)
-  const unbudgeted = Object.entries(spent).filter(([c]) => !budgeted.includes(c)).reduce((s, [, v]) => s + v, 0)
+  const unbudgeted = Object.entries(spent).filter(([c]) => !budgeted.includes(c) && !UNLIMITED_TYPES.has(categoryBudgetType(c))).reduce((s, [, v]) => s + v, 0)
   const left = totalLimit - totalSpent
 
   const now = new Date()

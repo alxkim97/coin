@@ -1,7 +1,7 @@
 // Desktop Budget & Limits — spent vs limit per category (grouped by budget
 // type, Ledger's budget cards), the suggestion maths shown openly, and a
 // "stayed within" history grid. Month comes from the top-bar picker.
-import { EXPENSE_CATEGORIES, BUDGET_TYPE_ORDER } from '../categories.js'
+import { EXPENSE_CATEGORIES, BUDGET_TYPE_ORDER, UNLIMITED_TYPES, categoryBudgetType } from '../categories.js'
 import { upsertBudget, savePushSubscription } from '../supabase.js'
 import { formatMoney, toast, monthLabel, suggestionBasis, urlBase64ToUint8Array, escapeHtml } from '../helpers.js'
 import { icon, categoryIcon } from '../icons.js'
@@ -34,7 +34,7 @@ export function renderBudgetDesktop(container, opts) {
   const budgetedCats = EXPENSE_CATEGORIES.map(c => c.name).filter(c => limitOf(c) > 0)
   const totalLimit = budgetedCats.reduce((s, c) => s + limitOf(c), 0)
   const totalSpent = budgetedCats.reduce((s, c) => s + (spent[c] || 0), 0)
-  const unbudgetedSpent = Object.entries(spent).filter(([c]) => !budgetedCats.includes(c)).reduce((s, [, v]) => s + v, 0)
+  const unbudgetedSpent = Object.entries(spent).filter(([c]) => !budgetedCats.includes(c) && !UNLIMITED_TYPES.has(categoryBudgetType(c))).reduce((s, [, v]) => s + v, 0)
 
   // average income over the same months the suggestions use
   const incomeByMonth = {}

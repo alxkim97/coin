@@ -7,6 +7,7 @@ import { openNetWorthCheckins } from '../netWorthCheckins.js'
 import { openGoals } from '../goalsDialog.js'
 import { netWorthTimeline, goalProgress } from '../analysisData.js'
 import { billsDue } from '../recurringReminders.js'
+import { livingMonth, renoStatus, keyOf } from '../planData.js'
 import { openMarkPaidDialog } from '../markPaidDialog.js'
 import { suggestionRowsHtml, wireSuggestionActions } from '../suggestions.js'
 import { icon, categoryIcon } from '../icons.js'
@@ -15,7 +16,7 @@ import { monthPickerHtml, wireMonthPicker } from '../monthPicker.js'
 const RANGES = [1, 3, 6, 12]
 
 export function renderDashboard(container, opts) {
-  const { txns, budgets, year, month, range, onMonthChange, onRangeChange, networth, onNetWorthChanged, recurring, onBillsChanged, suggestions, onSuggestionsChanged, goals, onGoalsChanged, customizing } = opts
+  const { txns, budgets, year, month, range, onMonthChange, onRangeChange, networth, onNetWorthChanged, recurring, onBillsChanged, suggestions, onSuggestionsChanged, goals, onGoalsChanged, customizing, plan, events } = opts
   const { from, to } = rangeWindow(year, month, range)
   const rangeTxns = txns.filter(t => { const d = effectiveDate(t); return d >= from && d <= to })
 
@@ -113,6 +114,11 @@ export function renderDashboard(container, opts) {
       empty: suggestions?.length ? null : 'None right now',
       body: suggestionRowsHtml(suggestions, txns),
     },
+    plan: {
+      title: 'Plan this month',
+      empty: plan ? null : 'No plan yet — set one up on the PC',
+      body: plan ? renderPlanWidgetBody(plan, budgets, txns, recurring, events) : '',
+    },
     goals: {
       title: 'Goals',
       empty: goals?.length ? null : 'No goals yet — tap to add one',
@@ -191,6 +197,11 @@ export function renderDashboard(container, opts) {
     openGoals({ goals: goals || [], networth, onGoalsChanged })
   })
 
+  const planCard = widgetsEl.querySelector('#planCard')
+  if (planCard) {
+    planCard.onclick = () => opts.onNavigate?.('budget')
+    planCard.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); opts.onNavigate?.('budget') } }
+  }
   widgetsEl.querySelectorAll('.bill-mark-paid').forEach(btn => {
     btn.addEventListener('click', () => {
       const item = (recurring || []).find(r => r.id === btn.dataset.id)
@@ -279,6 +290,31 @@ function renderBillsDueWidgetBody(recurring) {
       </div>
     `
   }).join('')
+}
+
+// Phone view of the PC Plan page: living spend vs limits, reno vs its cap,
+// the next bill. Tapping it opens Budget.
+function renderPlanWidgetBody(plan, budgets, txns, recurring, events) {
+  const now = new Date()
+  const living = livingMonth(budgets, txns, keyOf(now))
+  const reno = renoStatus({ plan, txns, events, today: now })
+  const today = todayISO()
+  const next = (recurring || []).filter(r => r.active && r.type === 'expense' && r.mode !== 'quick' && r.next_due && r.next_due >= today)
+    .sort((a, b) => a.next_due.localeCompare(b.next_due))[0]
+  const bar = (v, max, cls = '') => `<div class="budget-bar-track"><div class="budget-bar-fill ${cls}" style="width:${max ? Math.min(100, v / max * 100) : 0}%"></div></div>`
+  return `
+    <div class="plan-card" id="planCard" role="button" tabindex="0">
+      ${living.limit ? `<div class="budget-row">
+        <div class="budget-row-top"><span class="cat">Living</span><span class="nums">${formatMoney(Math.round(living.spent))} / ${formatMoney(living.limit)}</span></div>
+        ${bar(living.spent, living.limit, living.spent > living.limit ? 'over' : living.spent >= living.limit * 0.8 ? 'warn' : '')}
+      </div>` : ''}
+      ${reno.cap ? `<div class="budget-row">
+        <div class="budget-row-top"><span class="cat">Reno, your share</span><span class="nums">${formatMoney(Math.round(reno.paid))} / ${formatMoney(reno.cap)}</span></div>
+        ${bar(reno.paid, reno.cap, 'gold')}
+      </div>` : ''}
+      ${next ? `<div class="budget-row-top plan-next"><span class="cat">Next bill · ${formatDateDMY(next.next_due).slice(0, 5)}</span><span class="nums">${formatMoney(next.amount)}</span></div>
+      <div class="plan-next-name">${escapeHtml(next.subcategory || next.category)}</div>` : ''}
+    </div>`
 }
 
 function renderGoalsWidgetBody(goals, networth) {

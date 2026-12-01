@@ -31,7 +31,7 @@ const TXN_FIELDS = ['type', 'amount', 'date', 'category', 'subcategory', 'notes'
 const BUDGET_TYPES = {
   Rent: 'Fixed Essential', Insurance: 'Fixed Essential', Internet: 'Fixed Essential', 'Bank/Finance': 'Fixed Essential',
   Food: 'Variable Essential', Groceries: 'Variable Essential', Transport: 'Variable Essential', Health: 'Variable Essential', Utilities: 'Variable Essential',
-  Investment: 'Investment',
+  Investment: 'Investment', Renovation: 'Project',
 }
 const budgetType = (t) => t.type === 'expense' ? (BUDGET_TYPES[t.category] || 'Discretionary') : null
 

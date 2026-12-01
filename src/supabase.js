@@ -391,6 +391,23 @@ export async function deleteProjectionEvent(id) {
   if (error) throw error
 }
 
+/* ── Plan (desktop Plan page + phone "Plan this month" card) ──
+   One row per user: the plan's window, its starting balances and its few
+   rules (cash floor, reno cap, rates). Limits, bills and events stay in their
+   own tables; the Plan page reads them all together. */
+export async function fetchPlan() {
+  const { data, error } = await supa.from('coin_plan').select('*').maybeSingle()
+  if (error) throw error
+  return data
+}
+
+export async function savePlan(plan) {
+  const user_id = (await supa.auth.getUser()).data.user.id
+  const { data, error } = await supa.from('coin_plan').upsert({ ...plan, user_id, updated_at: new Date().toISOString() }, { onConflict: 'user_id' }).select().single()
+  if (error) throw error
+  return data
+}
+
 /* ── Net worth accounts (Analysis → edit/delete an account) ── */
 
 // An "account" is just every coin_networth_items row sharing a name, across

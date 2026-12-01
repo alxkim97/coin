@@ -1,6 +1,6 @@
 import './style.css'
 import './desktop.css'
-import { getSession, onAuthChange, fetchTransactions, fetchBudgets, fetchRecurring, addTransaction, claimRecurringPeriod, fetchNetWorth, fetchSuggestions, fetchGoals, fetchProjectionEvents, sweepOrphanReceipts, fetchDelegates, updateDelegate } from './supabase.js'
+import { getSession, onAuthChange, fetchTransactions, fetchBudgets, fetchRecurring, addTransaction, claimRecurringPeriod, fetchNetWorth, fetchSuggestions, fetchGoals, fetchProjectionEvents, fetchPlan, sweepOrphanReceipts, fetchDelegates, updateDelegate } from './supabase.js'
 import { renderAuth } from './views/auth.js'
 import { renderQuickAdd } from './views/quickAdd.js'
 import { renderTransactions } from './views/transactions.js'
@@ -29,6 +29,7 @@ import { renderBudgetDesktop } from './desktop/budget.js'
 import { renderAnalysisDesktop } from './desktop/analysis.js'
 import { renderSettingsDesktop } from './desktop/settings.js'
 import { renderProjectionDesktop } from './desktop/projection.js'
+import { renderPlanDesktop } from './desktop/plan.js'
 import { renderTaxDesktop } from './desktop/tax.js'
 import { record as recordUndo, clearUndo, undo, redo, undoLabel, redoLabel, addedAction, editedAction, deletedAction } from './desktop/undo.js'
 
@@ -143,6 +144,8 @@ const state = {
   goals: [],
   projectionEvents: [],
   projectionEventsReady: true, // false until coin_projection_events exists
+  plan: null, // the one coin_plan row (Plan page + phone Plan card)
+  planReady: true, // false until coin_plan exists
   delegates: [], // Claude helper accounts (Settings → Claude access)
   year: now.getFullYear(),
   month: now.getMonth(),
@@ -155,7 +158,7 @@ const state = {
 
 // Desktop-only destinations — the phone tab bar has no slot for them, so a
 // window shrunk below the breakpoint while on one falls back to Dashboard.
-const DESKTOP_ONLY_VIEWS = new Set(['projection', 'tax'])
+const DESKTOP_ONLY_VIEWS = new Set(['projection', 'plan', 'tax'])
 let refocusSearch = false
 
 async function loadData() {
@@ -227,6 +230,16 @@ async function refreshSuggestions() {
 }
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refreshSuggestions() })
 window.addEventListener('focus', refreshSuggestions)
+
+async function loadPlan() {
+  try {
+    state.plan = await fetchPlan()
+    state.planReady = true
+  } catch {
+    state.plan = null // coin_plan not created yet — the Plan page shows the setup note
+    state.planReady = false
+  }
+}
 
 async function loadProjectionEvents() {
   try {
@@ -302,7 +315,7 @@ async function processRecurring() {
 // never sees (or replays) the previous account's data.
 function signedOut() {
   state.session = null
-  Object.assign(state, { delegates: [], txns: [], budgets: [], recurring: [], networth: [], suggestions: [], goals: [], projectionEvents: [], editingTxn: null, customizing: false, view: 'dashboard' })
+  Object.assign(state, { delegates: [], txns: [], budgets: [], recurring: [], networth: [], suggestions: [], goals: [], projectionEvents: [], plan: null, editingTxn: null, customizing: false, view: 'dashboard' })
   clearCachedData()
   clearUndo()
 }
@@ -417,6 +430,8 @@ function renderImmediate() {
       onSuggestionsChanged: async () => { await loadData(); render() },
       goals: state.goals,
       onGoalsChanged: async () => { await loadGoals(); render(); return state.goals },
+      plan: state.plan,
+      events: state.projectionEvents,
       customizing: state.customizing,
       onStartCustomizing: () => { state.customizing = true; render() },
       onDoneCustomizing: () => { state.customizing = false; render() },
@@ -497,6 +512,17 @@ function renderImmediate() {
       eventsReady: state.projectionEventsReady,
       onEventsChanged: async () => { await loadProjectionEvents(); render() },
     })
+  } else if (state.view === 'plan') {
+    renderPlanDesktop(screen, {
+      plan: state.plan,
+      planReady: state.planReady,
+      budgets: state.budgets,
+      recurring: state.recurring,
+      events: state.projectionEvents,
+      networth: state.networth,
+      txns: state.txns,
+      onPlanChanged: async () => { await loadPlan(); render() },
+    })
   } else if (state.view === 'tax') {
     renderTaxDesktop(screen, { txns: state.txns })
   } else if (state.view === 'ask') {
@@ -548,6 +574,7 @@ function renderImmediate() {
         </button>`}
       <div class="nav-label">Planning</div>
       ${tab('budget', 'budget', desktop ? 'Budget &amp; Limits' : 'Budget')}
+      ${tab('plan', 'flag', 'Plan', 'tab-desktop-only')}
       ${tab('projection', 'activity', 'Projection', 'tab-desktop-only')}
       ${tab('tax', 'fileText', 'Tax Calculator', 'tab-desktop-only')}
       <div class="nav-label">Analysis</div>
@@ -687,6 +714,7 @@ async function loadEverything() {
     await loadNetWorth()
     await loadGoals()
     await loadProjectionEvents()
+    await loadPlan()
     await loadDelegates()
   } catch (e) {
     toast(e.message || 'Failed to load data')

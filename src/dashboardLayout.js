@@ -1,7 +1,7 @@
 const ORDER_KEY = 'coin_dash_order'
 const COLLAPSED_KEY = 'coin_dash_collapsed'
 
-export const DEFAULT_ORDER = ['suggestions', 'networth', 'goals', 'bills', 'streaks', 'budget', 'category', 'vendors']
+export const DEFAULT_ORDER = ['suggestions', 'networth', 'goals', 'bills', 'plan', 'streaks', 'budget', 'category', 'vendors']
 
 // Lower-priority widgets collapsed by default on mobile only — leads the home
 // screen with what's actionable (suggestions/net worth/bills/goals) instead

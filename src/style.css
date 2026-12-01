@@ -1487,3 +1487,10 @@ label:first-child { margin-top: 0; }
 .ca-log-main { min-width: 0; }
 .ca-pager { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 10px; }
 .ca-pager .ca-btn:disabled { opacity: .4; cursor: default; }
+
+/* Home: Plan this month card (phone) */
+.plan-card { cursor: pointer; }
+.plan-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 6px; }
+.budget-bar-fill.gold { background: var(--gold, #a87b00); }
+.plan-next { margin-top: 4px; }
+.plan-next-name { font-size: 13px; color: var(--text3); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

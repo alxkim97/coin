@@ -5,6 +5,7 @@ import { formatMoney, escapeHtml, toast, confirmDialog, effectiveDate } from '..
 import { netWorthTimeline } from '../analysisData.js'
 import { addProjectionEvent, updateProjectionEvent, deleteProjectionEvent } from '../supabase.js'
 import { icon } from '../icons.js'
+import { eventAmountFor } from '../planData.js'
 import { headHtml, kpiHtml, cardHtml, segHtml, wireSeg, renderChart, baseOptions, chartTheme, cssVar, paginate, paginationHtml, wirePagination, monthKey, shortMonth } from './ui.js'
 
 let horizon = 36
@@ -24,6 +25,7 @@ function runRate(txns, n) {
     const m = (byMonth[k] ||= { income: 0, spend: 0, invest: 0 })
     if (t.type === 'income') m.income += Number(t.amount)
     else if (t.category === 'Investment') m.invest += Number(t.amount)
+    else if (t.category === 'Renovation') continue // planned through events instead
     else m.spend += Number(t.amount)
   }
   const now = new Date()
@@ -36,18 +38,6 @@ function runRate(txns, n) {
   return { used, income: avg('income'), spend: avg('spend'), invest: avg('invest') }
 }
 
-function eventAmountFor(ev, key) {
-  const start = ev.start_month.slice(0, 7)
-  const end = ev.end_month ? ev.end_month.slice(0, 7) : null
-  if (key < start || (end && key > end)) return 0
-  const sign = ev.kind === 'income' ? 1 : -1
-  if (ev.frequency === 'once') return key === start ? sign * Number(ev.amount) : 0
-  if (ev.frequency === 'monthly') return sign * Number(ev.amount)
-  const [sy, sm] = start.split('-').map(Number)
-  const [ky, km] = key.split('-').map(Number)
-  return (ky * 12 + km - (sy * 12 + sm)) % 12 === 0 ? sign * Number(ev.amount) : 0
-}
-
 function project(start, rate, events, months) {
   const now = new Date()
   const rows = []
@@ -55,7 +45,8 @@ function project(start, rate, events, months) {
   for (let i = 0; i < months; i++) {
     const key = monthKey(new Date(now.getFullYear(), now.getMonth() + i, 1))
     const net = rate.income - rate.spend
-    const ev = events.reduce((s, e) => s + eventAmountFor(e, key), 0)
+    // 'invest' events move cash into investments: net worth doesn't change
+    const ev = events.filter(e => e.tag !== 'invest').reduce((s, e) => s + eventAmountFor(e, key), 0)
     base += net
     withEv += net + ev
     rows.push({ key, income: rate.income, spend: rate.spend, ev, net: net + ev, base, nw: withEv, names: events.filter(e => eventAmountFor(e, key)).map(e => e.name) })
@@ -166,7 +157,7 @@ function drawEvents(container, opts) {
         ${editingId === 'new' ? eventFormRow(null) : ''}
         ${sorted.map(ev => editingId === ev.id ? eventFormRow(ev) : `
           <tr class="hover" data-id="${ev.id}">
-            <td>${escapeHtml(ev.name)}</td>
+            <td>${escapeHtml(ev.name)}${ev.tag ? ` <span class="d-pill ${ev.tag === 'reno' ? 'warn' : 'info'}">${ev.tag === 'reno' ? 'Reno' : 'Investing'}</span>` : ''}</td>
             <td><span class="d-pill ${ev.kind === 'income' ? 'ok' : 'over'}">${ev.kind === 'income' ? 'Income' : 'Expense'}</span></td>
             <td class="r"><span class="d-amt ${ev.kind}">${ev.kind === 'income' ? '+' : '−'}${formatMoney(ev.amount)}</span></td>
             <td class="dim">${FREQ_LABEL[ev.frequency] || ev.frequency}</td>

@@ -431,3 +431,39 @@ Setup: create the helper account (sign out, "Create one", use an address like `y
 ## One-time data migration
 
 To bring over your existing 1,416 transactions from Ledger's `manual logs/ledger-import-all.json`, see `scripts/migrate.js` in this repo.
+
+## Plan page (2026-12-01)
+
+Paste once. Safe to run more than once. Adds the one-row plan settings table and a `tag` on Projection events (`reno` = counts against the reno cap, `invest` = money moved into investments, not spent):
+
+```sql
+create table if not exists coin_plan (
+  user_id uuid primary key default auth.uid() references auth.users(id) on delete cascade,
+  name text not null default 'Plan',
+  start_month date not null,          -- 1st of the plan's first month
+  months integer not null default 36,
+  monthly_income numeric not null default 0,
+  cash_floor numeric not null default 0,
+  reno_cap numeric,
+  start_cash numeric not null default 0,
+  start_invested numeric not null default 0,
+  start_insurance numeric not null default 0,
+  insurance_growth numeric not null default 0, -- per year, added monthly
+  savings_rate numeric not null default 0,     -- 0.0125 = 1.25% a year
+  invest_return numeric not null default 0.05,
+  card_topup_day integer check (card_topup_day between 1 and 28),
+  card_note text,
+  updated_at timestamptz not null default now()
+);
+alter table coin_plan enable row level security;
+drop policy if exists "own rows" on coin_plan;
+create policy "own rows" on coin_plan for all
+  using (auth.uid() = user_id) with check (auth.uid() = user_id);
+
+alter table coin_projection_events add column if not exists tag text;
+alter table coin_projection_events drop constraint if exists coin_projection_events_tag_check;
+alter table coin_projection_events add constraint coin_projection_events_tag_check
+  check (tag is null or tag in ('reno', 'invest'));
+```
+
+Without this the Plan page shows a setup note and everything else works as before.
