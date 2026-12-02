@@ -1,5 +1,6 @@
 import { EXPENSE_CATEGORIES, INCOME_CATEGORIES, categoryBudgetType } from '../categories.js'
 import { addTransaction, updateTransaction, deleteTransaction, addRecurring, uploadReceipt, getReceiptUrl, deleteReceipt } from '../supabase.js'
+import { linkInboxTxn } from '../inbox.js'
 import { todayISO, toast, confirmDialog, formatMoney, escapeHtml, advanceDate, dmyDateFieldHtml, wireDmyDateField, sortByDateDesc } from '../helpers.js'
 import { isDesktopView } from '../platform.js'
 import { openReceiptViewer } from '../receiptViewer.js'
@@ -40,14 +41,18 @@ function buildItemIndex(txns, recurring) {
   return [...map.values()]
 }
 
-export function renderQuickAdd(container, { onSaved, editingTxn, recurring, txns, onRecurringChanged }) {
+// inboxItem: "Log it myself" from the Claude inbox — a new entry with that
+// image already attached as its receipt; each save links the entry to the
+// item and marks it logged ("Save & add another" keeps logging from it).
+export function renderQuickAdd(container, { onSaved, editingTxn, inboxItem, recurring, txns, onRecurringChanged }) {
   const isEdit = !!editingTxn
   let type = editingTxn?.type || 'expense'
   let category = editingTxn?.category || null
   let amount = editingTxn ? String(editingTxn.amount) : ''
   let date = editingTxn?.date || todayISO()
   let subcategory = editingTxn?.subcategory || ''
-  let notes = editingTxn?.notes || ''
+  if (editingTxn) inboxItem = null
+  let notes = editingTxn?.notes || inboxItem?.note || ''
   let saveAsRecurring = false
   // shape matches coin_recurring's own field names (and recurringScheduleFields.js's
   // expected state shape) so it can be handed straight to the shared component —
@@ -67,10 +72,10 @@ export function renderQuickAdd(container, { onSaved, editingTxn, recurring, txns
   // category, vendor, date) front and center, but auto-expanded when editing
   // an entry that already has notes/receipt/tags, so editing never hides
   // data the user is actively trying to change behind an extra tap.
-  let showMoreDetails = !!(editingTxn?.notes || editingTxn?.receipt_path || tags.length)
+  let showMoreDetails = !!(editingTxn?.notes || editingTxn?.receipt_path || tags.length || inboxItem)
   let receiptFile = null // a freshly-picked File, not yet uploaded — upload happens on save, not on pick
   let receiptPreviewUrl = null // object URL (fresh pick) or signed URL (existing receipt_path), for the <img>
-  let receiptPath = editingTxn?.receipt_path || null
+  let receiptPath = editingTxn?.receipt_path || inboxItem?.path || null
   let removeReceipt = false // marks an existing receipt for deletion on save, without touching receiptPath until then
 
   // Kicked off once here (not inside draw(), which reruns on every field
@@ -172,6 +177,7 @@ export function renderQuickAdd(container, { onSaved, editingTxn, recurring, txns
       <div class="top-bar">
         <h1>${isEdit ? 'Edit transaction' : 'Add transaction'}</h1>
       </div>
+      ${inboxItem ? `<div class="qa-inbox-note">${icon('camera', 14)} From the Claude inbox — the image is attached as the receipt.</div>` : ''}
     `
 
     const mainHtml = `
@@ -401,6 +407,8 @@ export function renderQuickAdd(container, { onSaved, editingTxn, recurring, txns
         budget_type: type === 'expense' ? categoryBudgetType(category) : null,
         is_credit_card: type === 'expense' ? isCreditCard : false,
         is_shopee: type === 'expense' ? isShopee : false,
+        // a new entry from the inbox points straight at the inbox image
+        ...(!isEdit && inboxItem && receiptPath && !removeReceipt && !receiptFile ? { receipt_path: receiptPath } : {}),
       }
       let savedTxn
       if (isEdit) {
@@ -409,6 +417,9 @@ export function renderQuickAdd(container, { onSaved, editingTxn, recurring, txns
         savedTxn = await addTransaction(payload)
       }
       let msg = isEdit ? 'Transaction updated' : 'Added'
+      if (inboxItem) {
+        try { await linkInboxTxn({ id: inboxItem.id }, savedTxn.id) } catch { msg += " — but the inbox image wasn't marked logged" }
+      }
 
       if (removeReceipt && receiptPath) {
         try {

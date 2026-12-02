@@ -313,7 +313,14 @@ export async function getReceiptUrl(path) {
   return data.signedUrl
 }
 
+// Claude inbox images (<user_id>/inbox/…) belong to their inbox item, which
+// may also be the receipt of several transactions — only src/inbox.js
+// removes them, so removing or replacing a receipt here leaves them alone.
+// (sweepOrphanReceipts lists only the top folder, so it never sees them.)
+export const isInboxPath = (path) => typeof path === 'string' && path.split('/')[1] === 'inbox'
+
 export async function deleteReceipt(path) {
+  if (isInboxPath(path)) return
   const { error } = await supa.storage.from('receipts').remove([path])
   if (error) throw error
 }

@@ -1463,7 +1463,17 @@ label:first-child { margin-top: 0; }
   display: flex; align-items: center; justify-content: space-between; gap: 12px;
   margin: 0 0 14px; padding: 9px 12px; border-radius: 12px;
   background: var(--accent-weak); color: var(--accent-ink); font-size: 13px;
+  /* pinned to the top of the scrolling screen, so it stays in view the whole window */
+  position: sticky; top: env(safe-area-inset-top, 0px); z-index: 40;
+  box-shadow: 0 0 0 6px var(--bg), var(--shadow-md);
 }
+#app:not(.desk) > .claude-banner {
+  margin: calc(12px + env(safe-area-inset-top, 0px)) 16px 0;
+  top: calc(8px + env(safe-area-inset-top, 0px));
+}
+#app.has-claude-banner > .screen { padding-top: 16px; }
+/* desktop: the screen's 24px top padding would show cards scrolling above it */
+#app.desk > .screen > .claude-banner { top: -24px; }
 .claude-banner button {
   border: none; border-radius: 8px; padding: 5px 12px; cursor: pointer;
   background: var(--accent); color: #fff; font: inherit; font-size: 12.5px; font-weight: 600;
@@ -1494,3 +1504,68 @@ label:first-child { margin-top: 0; }
 .budget-bar-fill.gold { background: var(--gold, #a87b00); }
 .plan-next { margin-top: 4px; }
 .plan-next-name { font-size: 13px; color: var(--text3); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Claude inbox — Dashboard card (phone + desktop), item sheet, Quick Add note */
+.count-pill {
+  display: inline-block; min-width: 18px; padding: 1px 6px; margin-left: 4px; border-radius: 999px;
+  background: var(--accent); color: var(--on-accent); font-size: 11px; font-weight: 700; line-height: 16px;
+  text-align: center; vertical-align: 2px;
+}
+.inbox-body { display: flex; flex-direction: column; gap: 10px; }
+.inbox-strip { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 2px; scrollbar-width: thin; }
+.inbox-tile {
+  position: relative; flex: 0 0 auto; width: 76px; height: 100px; padding: 0; border: none; border-radius: 12px;
+  overflow: hidden; background: var(--border); cursor: pointer;
+}
+.inbox-tile img { width: 100%; height: 100%; object-fit: cover; object-position: top; display: block; }
+.inbox-tile.done img { opacity: .55; }
+.inbox-missing { display: flex; align-items: center; justify-content: center; height: 100%; color: var(--text3); }
+.inbox-chip {
+  display: inline-block; padding: 2px 7px; border-radius: 999px; font-size: 10.5px; font-weight: 700;
+  background: var(--accent); color: var(--on-accent);
+}
+.inbox-chip.suggested { background: var(--amber); color: var(--on-status); }
+.inbox-chip.done { background: var(--green); color: var(--on-status); }
+.inbox-tile .inbox-chip { position: absolute; left: 4px; bottom: 4px; }
+.inbox-flag {
+  position: absolute; top: 4px; right: 4px; width: 20px; height: 20px; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center; background: var(--amber); color: var(--on-status);
+}
+.inbox-hint { font-size: 13px; color: var(--text2); }
+.inbox-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.inbox-actions .btn { width: auto; display: inline-flex; align-items: center; gap: 6px; }
+.inbox-tip { font-size: 12px; color: var(--text3); }
+[data-widget="inbox"].inbox-drop .card, [data-widget="inbox"].inbox-drop .d-card {
+  outline: 2px dashed var(--accent); outline-offset: 2px;
+}
+
+.inbox-sheet { max-width: 440px; max-height: calc(100dvh - 48px); overflow-y: auto; display: flex; flex-direction: column; gap: 10px; }
+.inbox-sheet-head { display: flex; align-items: center; gap: 8px; }
+.inbox-close { margin-left: auto; background: none; border: none; color: var(--text2); cursor: pointer; padding: 4px; display: flex; }
+.inbox-dim { font-size: 12px; color: var(--text3); font-weight: 400; }
+.inbox-full { padding: 0; border: none; background: var(--border); border-radius: 12px; overflow: hidden; cursor: zoom-in; }
+.inbox-full img { display: block; width: 100%; max-height: 46dvh; object-fit: contain; background: var(--bg); }
+.inbox-claude {
+  display: flex; gap: 8px; align-items: flex-start; padding: 8px 10px; border-radius: 10px; font-size: 13px;
+  background: color-mix(in srgb, var(--amber) 14%, transparent); color: var(--text);
+}
+.inbox-claude svg { flex-shrink: 0; margin-top: 2px; }
+.inbox-line { font-size: 12.5px; }
+.inbox-label { font-size: 12.5px; font-weight: 600; color: var(--text2); margin-top: 2px; }
+.inbox-linked { display: flex; flex-direction: column; gap: 6px; }
+.inbox-txn { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.inbox-txn-main { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.inbox-txn-amt { font-weight: 700; white-space: nowrap; }
+.inbox-txn-amt.income { color: var(--green); }
+.inbox-sheet-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+.inbox-sheet-actions .btn { width: auto; flex: 1 1 auto; display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+.inbox-sheet-actions .inbox-danger { color: var(--red); }
+
+.suggestion-image {
+  margin-top: 4px; padding: 0; border: none; background: none; color: var(--accent); font-size: 12px; font-weight: 600;
+  display: inline-flex; align-items: center; gap: 4px; cursor: pointer;
+}
+.qa-inbox-note {
+  display: flex; align-items: center; gap: 6px; margin: -4px 0 12px; padding: 8px 12px; border-radius: 12px;
+  background: var(--accent-weak); color: var(--accent-ink); font-size: 13px; font-weight: 500;
+}

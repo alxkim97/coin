@@ -467,3 +467,107 @@ alter table coin_projection_events add constraint coin_projection_events_tag_che
 ```
 
 Without this the Plan page shows a setup note and everything else works as before.
+
+## Claude inbox — snap a slip, Claude logs it (2026-12-02, v0.9.0)
+
+Images you add on the Dashboard (slips, receipts, K PLUS or bank screens) wait in an inbox for Claude.
+Files go to the existing private `receipts` bucket under `<your id>/inbox/<uuid>.jpg`, so when Claude
+logs one, the transaction's `receipt_path` simply points at that file — nothing is copied.
+(`sweepOrphanReceipts` lists only the top folder, so inbox files are never swept.)
+
+Claude's helper (Settings → Claude access → **Can read the inbox**):
+- may see inbox items and download their images while the switch is on;
+- may change only `status` (waiting/suggested/done), `txn_ids`, `claude_note` and `done_at`, and only
+  while it can suggest or has an editing window — a guard trigger refuses anything else;
+- marking an item done **without** logging a transaction is written to Claude activity, with Undo.
+
+Paste only this block. Safe to re-run. Needs the 2026-10-10 "Claude access" block and the receipts bucket first.
+
+```sql
+alter table coin_delegates add column if not exists can_read_inbox boolean not null default false;
+
+create or replace function coin_can_read_inbox(owner uuid) returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (select 1 from coin_delegates where owner_id = owner and delegate_id = auth.uid() and can_read_inbox)
+$$;
+
+create table if not exists coin_inbox (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  path text not null unique,          -- receipts bucket: <user_id>/inbox/<uuid>.jpg
+  note text,                          -- yours, e.g. "lunch with Chet, I paid half"
+  status text not null default 'waiting' check (status in ('waiting', 'suggested', 'done')),
+  txn_ids uuid[] not null default '{}',
+  claude_note text,                   -- Claude's, e.g. "already logged on 12 Nov"
+  created_at timestamptz not null default now(),
+  done_at timestamptz
+);
+create index if not exists coin_inbox_user_idx on coin_inbox (user_id, status, created_at desc);
+alter table coin_inbox enable row level security;
+
+drop policy if exists "own rows" on coin_inbox;
+create policy "own rows" on coin_inbox for all to authenticated
+  using (auth.uid() = user_id) with check (auth.uid() = user_id);
+drop policy if exists "delegate read" on coin_inbox;
+create policy "delegate read" on coin_inbox for select to authenticated
+  using (coin_can_read_inbox(user_id));
+drop policy if exists "delegate update" on coin_inbox;
+create policy "delegate update" on coin_inbox for update to authenticated
+  using (coin_can_read_inbox(user_id) and (coin_can_suggest(user_id) or coin_can_edit(user_id)))
+  with check (coin_can_read_inbox(user_id) and (coin_can_suggest(user_id) or coin_can_edit(user_id)));
+
+-- A helper may only change status, txn_ids, claude_note and done_at.
+create or replace function coin_inbox_guard() returns trigger
+language plpgsql as $$
+begin
+  if auth.uid() is distinct from old.user_id then
+    if (new.id, new.user_id, new.path, new.note, new.created_at)
+       is distinct from (old.id, old.user_id, old.path, old.note, old.created_at) then
+      raise exception 'Only status, txn_ids, claude_note and done_at can be changed';
+    end if;
+  end if;
+  return new;
+end $$;
+drop trigger if exists coin_inbox_guard on coin_inbox;
+create trigger coin_inbox_guard before update on coin_inbox
+  for each row execute function coin_inbox_guard();
+
+-- A helper marking an item done WITHOUT logging a transaction ("already
+-- logged") goes to Claude activity, so it can be undone. Logging one is
+-- already recorded by the coin_transactions trigger.
+create or replace function coin_inbox_log_delegate() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if auth.uid() is null or auth.uid() = new.user_id then return null; end if;
+  if new.status = 'done' and old.status <> 'done' and new.txn_ids = old.txn_ids then
+    insert into coin_delegate_log (owner_id, actor_id, action, txn_id, before, after)
+    values (new.user_id, auth.uid(), 'inbox', new.id, to_jsonb(old), to_jsonb(new));
+  end if;
+  return null;
+end $$;
+drop trigger if exists coin_inbox_delegate_log on coin_inbox;
+create trigger coin_inbox_delegate_log after update on coin_inbox
+  for each row execute function coin_inbox_log_delegate();
+
+-- Suggestions can carry the image they were made from.
+alter table coin_suggestions add column if not exists receipt_path text;
+alter table coin_suggestions add column if not exists inbox_id uuid references coin_inbox(id) on delete set null;
+
+-- Files: your own folder is already covered by "own receipt files". The helper
+-- may only download a file whose inbox row it can see.
+drop policy if exists "coin inbox delegate read" on storage.objects;
+create policy "coin inbox delegate read" on storage.objects for select to authenticated
+  using (bucket_id = 'receipts' and exists (
+    select 1 from public.coin_inbox i
+    where i.path = storage.objects.name and public.coin_can_read_inbox(i.user_id)));
+```
+
+If the `storage.objects` policy fails with "must be owner of table objects", create it in
+Dashboard → Storage → Policies instead (same condition).
+
+**Check (read-only).** Expect `delegate read`, `delegate update`, `own rows`, then the storage policy.
+
+```sql
+select policyname from pg_policies where schemaname = 'public' and tablename = 'coin_inbox' order by 1;
+select policyname from pg_policies where schemaname = 'storage' and policyname = 'coin inbox delegate read';
+```

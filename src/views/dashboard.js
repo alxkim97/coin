@@ -10,13 +10,14 @@ import { billsDue } from '../recurringReminders.js'
 import { livingMonth, renoStatus, keyOf } from '../planData.js'
 import { openMarkPaidDialog } from '../markPaidDialog.js'
 import { suggestionRowsHtml, wireSuggestionActions } from '../suggestions.js'
+import { inboxBodyHtml, inboxWaitingCount, wireInbox } from '../inbox.js'
 import { icon, categoryIcon } from '../icons.js'
 import { monthPickerHtml, wireMonthPicker } from '../monthPicker.js'
 
 const RANGES = [1, 3, 6, 12]
 
 export function renderDashboard(container, opts) {
-  const { txns, budgets, year, month, range, onMonthChange, onRangeChange, networth, onNetWorthChanged, recurring, onBillsChanged, suggestions, onSuggestionsChanged, goals, onGoalsChanged, customizing, plan, events } = opts
+  const { txns, budgets, year, month, range, onMonthChange, onRangeChange, networth, onNetWorthChanged, recurring, onBillsChanged, suggestions, onSuggestionsChanged, inbox, onInboxChanged, onLogFromInbox, goals, onGoalsChanged, customizing, plan, events } = opts
   const { from, to } = rangeWindow(year, month, range)
   const rangeTxns = txns.filter(t => { const d = effectiveDate(t); return d >= from && d <= to })
 
@@ -114,6 +115,10 @@ export function renderDashboard(container, opts) {
       empty: suggestions?.length ? null : 'None right now',
       body: suggestionRowsHtml(suggestions, txns),
     },
+    inbox: {
+      title: `Claude inbox${inboxWaitingCount(inbox) ? ` <span class="count-pill">${inboxWaitingCount(inbox)}</span>` : ''}`,
+      body: inboxBodyHtml(inbox),
+    },
     plan: {
       title: 'Plan this month',
       empty: plan ? null : 'No plan yet — set one up on the PC',
@@ -210,6 +215,7 @@ export function renderDashboard(container, opts) {
   })
 
   wireSuggestionActions(widgetsEl, { suggestions, onSuggestionsChanged })
+  wireInbox(widgetsEl, { items: inbox, txns, onChanged: onInboxChanged, onLogMyself: onLogFromInbox })
 }
 
 function renderStreaksBody(txns, budgets) {

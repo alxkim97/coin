@@ -484,6 +484,15 @@
   /* ── Dashboard widgets + Customize mode ── */
   .d-widgets { columns: 3 300px; column-gap: 14px; }
   .d-widget { break-inside: avoid; margin-bottom: 14px; }
+  /* balanceWidgets() (desktop/dashboard.js) deals the widgets into columns;
+     each column's last card stretches so all columns end level */
+  .d-widgets.balanced { columns: auto; display: flex; gap: 14px; align-items: stretch; }
+  .d-col { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 14px; }
+  .d-col > .d-widget { margin-bottom: 0; }
+  .d-col > .d-widget:last-child { flex: 1; display: flex; flex-direction: column; }
+  .d-col > .d-widget:last-child > .d-card:not(.d-card-empty),
+  .d-col > .d-widget:last-child > .privacy-wrap { flex: 1; display: flex; flex-direction: column; }
+  .d-col > .d-widget:last-child > .privacy-wrap > .d-card { flex: 1; }
   .d-widget .d-card { cursor: default; }
   .d-widget[data-widget="networth"] .d-card,
   .d-widget[data-widget="goals"] .d-card { cursor: pointer; }

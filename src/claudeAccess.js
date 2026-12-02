@@ -1,5 +1,7 @@
 import { fetchDelegates, addDelegate, updateDelegate, removeDelegate, fetchDelegateLog, markDelegateLogUndone, addTransaction, updateTransaction, deleteTransaction } from './supabase.js'
 import { escapeHtml, formatMoney, formatDateDMY, toast, confirmDialog, localISO } from './helpers.js'
+import { updateInbox, unlinkInboxTxn } from './inbox.js'
+import { isInboxPath } from './supabase.js'
 
 // Settings → Claude access (phone and desktop share this). Claude works
 // through its own helper Coin account; the database policies (see
@@ -7,7 +9,9 @@ import { escapeHtml, formatMoney, formatDateDMY, toast, confirmDialog, localISO 
 //   Suggest        — read transactions, propose adds/edits/deletes
 //   Direct editing — write transactions until edit_until, then refused
 // Every direct change lands in coin_delegate_log via a trigger, listed here
-// with Undo.
+// with Undo. Claude inbox (2026-12-02): "Can read the inbox" lets it see the
+// images on the Dashboard; a logged one is an ordinary insert here (marked
+// "from inbox"), and marking one done without logging is an 'inbox' entry.
 const FIELDS = ['type', 'amount', 'date', 'category', 'subcategory', 'notes', 'budget_type', 'is_credit_card', 'is_shopee', 'tags', 'receipt_path']
 const pick = row => Object.fromEntries(FIELDS.filter(f => row && f in row).map(f => [f, row[f]]))
 
@@ -22,14 +26,24 @@ export function formatUntil(iso) {
 }
 
 function describe(entry) {
+  if (entry.action === 'inbox') {
+    const note = entry.after?.claude_note
+    return `Marked an inbox image done without logging${note ? ` <span class="ca-dim">— ${escapeHtml(note)}</span>` : ''}`
+  }
   const row = entry.after || entry.before || {}
   const what = `${escapeHtml(row.category || '')}${row.subcategory ? ' · ' + escapeHtml(row.subcategory) : ''} ${formatMoney(row.amount)}`
   const verb = entry.action === 'insert' ? 'Added' : entry.action === 'update' ? 'Edited' : 'Deleted'
-  return `${verb} ${what}${row.date ? ` <span class="ca-dim">(${formatDateDMY(row.date)})</span>` : ''}`
+  const fromInbox = entry.action === 'insert' && isInboxPath(row.receipt_path) ? ' <span class="ca-dim">· from inbox</span>' : ''
+  return `${verb} ${what}${row.date ? ` <span class="ca-dim">(${formatDateDMY(row.date)})</span>` : ''}${fromInbox}`
 }
 
 async function undoEntry(entry) {
-  if (entry.action === 'insert') await deleteTransaction(entry.txn_id)
+  if (entry.action === 'inbox') await updateInbox(entry.txn_id, { status: 'waiting', done_at: null })
+  else if (entry.action === 'insert') {
+    await deleteTransaction(entry.txn_id)
+    // its image goes back to the inbox as waiting (the file itself is kept)
+    await unlinkInboxTxn(entry.after?.receipt_path, entry.txn_id).catch(() => {})
+  }
   else if (entry.action === 'update') await updateTransaction(entry.txn_id, pick(entry.before))
   else await addTransaction(pick(entry.before))
   await markDelegateLogUndone(entry.id)
@@ -79,6 +93,8 @@ export async function renderClaudeAccess(el, { onChanged }) {
 
     <label class="checkbox-row ca-check"><input type="checkbox" id="caSuggest" ${d.can_suggest ? 'checked' : ''} />
       <span>Can read transactions and suggest changes <span class="ca-dim">— nothing changes until you Accept on the Dashboard</span></span></label>
+    <label class="checkbox-row ca-check"><input type="checkbox" id="caInbox" ${d.can_read_inbox ? 'checked' : ''} ${'can_read_inbox' in d ? '' : 'disabled'} />
+      <span>Can read the inbox <span class="ca-dim">— ${'can_read_inbox' in d ? 'the images you add on the Dashboard, to log them' : 'run the 2026-12-02 "Claude inbox" SQL first'}</span></span></label>
 
     <div class="ca-label" style="margin-top:14px">Direct editing</div>
     ${open
@@ -114,6 +130,9 @@ export async function renderClaudeAccess(el, { onChanged }) {
   }
   el.querySelector('#caSuggest').onchange = async (e) => {
     try { await updateDelegate(d.delegate_id, { can_suggest: e.target.checked }); toast(e.target.checked ? 'Suggestions on' : 'Suggestions off'); await onChanged?.() } catch (err) { toast(err.message || 'Failed'); rerender() }
+  }
+  el.querySelector('#caInbox').onchange = async (e) => {
+    try { await updateDelegate(d.delegate_id, { can_read_inbox: e.target.checked }); toast(e.target.checked ? 'Claude can read the inbox' : 'Inbox hidden from Claude'); await onChanged?.() } catch (err) { toast(err.message || 'Failed'); rerender() }
   }
   el.querySelector('#caStop')?.addEventListener('click', async () => {
     try { await updateDelegate(d.delegate_id, { edit_until: null, edit_note: null }); toast('Direct editing stopped'); await onChanged?.(); if (el.isConnected) rerender() } catch (err) { toast(err.message || 'Failed') }

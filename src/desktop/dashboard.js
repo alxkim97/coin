@@ -11,6 +11,7 @@ import { netWorthTimeline, goalProgress } from '../analysisData.js'
 import { billsDue } from '../recurringReminders.js'
 import { openMarkPaidDialog } from '../markPaidDialog.js'
 import { suggestionRowsHtml, wireSuggestionActions } from '../suggestions.js'
+import { inboxBodyHtml, inboxWaitingCount, wireInbox } from '../inbox.js'
 import { icon, categoryIcon } from '../icons.js'
 import { isPrivacyMode, privacyOverlayHtml } from '../privacy.js'
 import {
@@ -38,6 +39,7 @@ function setHidden(set) {
 
 const WIDGET_META = {
   suggestions: { title: 'Suggestions', icon: 'bulb' },
+  inbox: { title: 'Claude inbox', icon: 'camera' },
   networth: { title: 'Net worth', icon: 'wallet' },
   goals: { title: 'Goals', icon: 'flag' },
   bills: { title: 'Bills due', icon: 'calendar' },
@@ -48,7 +50,7 @@ const WIDGET_META = {
 }
 
 export function renderDashboardDesktop(container, opts) {
-  const { txns, budgets, year, month, range, networth, recurring, suggestions, goals, customizing } = opts
+  const { txns, budgets, year, month, range, networth, recurring, suggestions, inbox, goals, customizing } = opts
   const { from, to } = rangeWindow(year, month, range)
   const inRange = txns.filter(t => { const d = effectiveDate(t); return d >= from && d <= to })
   const incomeTx = inRange.filter(t => t.type === 'income')
@@ -82,7 +84,7 @@ export function renderDashboardDesktop(container, opts) {
 
   const hidden = getHidden()
   const order = getOrder()
-  const widgets = buildWidgets({ txns, budgets, activeBudgets, range, spentByCategory, spentByVendor, catRows, expense, networth, recurring, suggestions, goals })
+  const widgets = buildWidgets({ txns, budgets, activeBudgets, range, spentByCategory, spentByVendor, catRows, expense, networth, recurring, suggestions, inbox, goals })
   // phone-only widgets (the phone's Plan card — the PC has the Plan page) are skipped here
   const visibleOrder = (customizing ? order : order.filter(id => !hidden.has(id))).filter(id => widgets[id])
 
@@ -141,6 +143,7 @@ export function renderDashboardDesktop(container, opts) {
 
   const widgetsEl = container.querySelector('#dWidgets')
   wireWidgets(widgetsEl, opts)
+  if (!customizing) balanceWidgets(widgetsEl)
 
   if (customizing) {
     container.querySelector('#dDone').onclick = opts.onDoneCustomizing
@@ -162,12 +165,15 @@ export function renderDashboardDesktop(container, opts) {
   }
 }
 
-function buildWidgets({ txns, budgets, activeBudgets, range, spentByCategory, spentByVendor, catRows, expense, networth, recurring, suggestions, goals }) {
+function buildWidgets({ txns, budgets, activeBudgets, range, spentByCategory, spentByVendor, catRows, expense, networth, recurring, suggestions, inbox, goals }) {
   const w = {}
 
   w.suggestions = suggestions?.length
     ? { body: suggestionRowsHtml(suggestions, txns, 15, 13) }
     : { empty: 'None right now' }
+
+  const waiting = inboxWaitingCount(inbox)
+  w.inbox = { sub: waiting ? `${waiting} waiting for Claude` : '', body: inboxBodyHtml(inbox) }
 
   const timeline = netWorthTimeline(networth)
   const latest = timeline[timeline.length - 1]
@@ -271,7 +277,7 @@ function widgetHtml(id, def, { customizing, isHidden }) {
 }
 
 function wireWidgets(el, opts) {
-  const { networth, onNetWorthChanged, goals, onGoalsChanged, recurring, onBillsChanged, suggestions, onSuggestionsChanged, customizing } = opts
+  const { txns, networth, onNetWorthChanged, goals, onGoalsChanged, recurring, onBillsChanged, suggestions, onSuggestionsChanged, inbox, onInboxChanged, onLogFromInbox, customizing } = opts
   if (!customizing) {
     el.querySelector('[data-widget="networth"] .d-card')?.addEventListener('click', () => openNetWorthCheckins({ networth, onNetWorthChanged }))
     el.querySelector('[data-widget="goals"] .d-card')?.addEventListener('click', () => openGoals({ goals: goals || [], networth, onGoalsChanged }))
@@ -284,7 +290,71 @@ function wireWidgets(el, opts) {
     }
   })
   wireSuggestionActions(el, { suggestions, onSuggestionsChanged })
+  if (!customizing) wireInbox(el, { items: inbox, txns, onChanged: onInboxChanged, onLogMyself: onLogFromInbox })
 }
+
+// CSS columns can't split one tall card (Budget vs actual), so they left big
+// gaps under the shorter columns. Instead: measure each widget at column
+// width, try every way to deal them into the columns that keeps the saved
+// order inside each column, and take the one whose tallest column is
+// shortest (ties → the most even). CSS then stretches each column's last
+// card so all columns end level. Customize mode keeps plain CSS columns,
+// which its drag-to-reorder relies on.
+const COL_MIN = 300
+const COL_GAP = 14
+let balanced = null // the widgets element currently on screen
+function balanceWidgets(el) {
+  balanced = el
+  const widgets = [...el.querySelectorAll('.d-widget')]
+  if (el.dataset.indexed) widgets.sort((a, b) => a.dataset.i - b.dataset.i)
+  else { widgets.forEach((w, i) => { w.dataset.i = i }); el.dataset.indexed = '1' }
+  // back to plain CSS columns, in saved order, to measure
+  el.classList.remove('balanced')
+  widgets.forEach(w => el.appendChild(w))
+  el.querySelectorAll('.d-col').forEach(c => c.remove())
+  const cols = Math.min(3, Math.floor((el.clientWidth + COL_GAP) / (COL_MIN + COL_GAP)))
+  if (cols < 2 || widgets.length < 2) return
+  const heights = widgets.map(w => w.offsetHeight + COL_GAP)
+  // a one-line "nothing here" card can't stretch, so a column ending in one
+  // keeps its gap — that gap counts against the split
+  const fixed = widgets.map(w => !!w.querySelector('.d-card-empty'))
+
+  let best = null
+  const sums = new Array(cols).fill(0)
+  const last = new Array(cols).fill(-1)
+  const pick = new Array(widgets.length)
+  ;(function place(i, used) {
+    if (i === widgets.length) {
+      const max = Math.max(...sums)
+      const gaps = sums.reduce((g, h, c) => g + (last[c] === -1 || fixed[last[c]] ? max - h : 0), 0)
+      const cost = max + gaps
+      const spread = sums.reduce((s, h) => s + h * h, 0)
+      if (!best || cost < best.cost - 0.5 || (Math.abs(cost - best.cost) <= 0.5 && spread < best.spread)) best = { cost, spread, pick: [...pick] }
+      return
+    }
+    // a column is only opened after the ones left of it (skips mirror-image splits)
+    for (let c = 0; c <= Math.min(used, cols - 1); c++) {
+      if (best && sums[c] + heights[i] > best.cost + 0.5) continue
+      const prevLast = last[c]
+      sums[c] += heights[i]; pick[i] = c; last[c] = i
+      place(i + 1, Math.max(used, c + 1))
+      last[c] = prevLast
+      sums[c] -= heights[i]
+    }
+  })(0, 0)
+
+  const colEls = Array.from({ length: cols }, () => { const d = document.createElement('div'); d.className = 'd-col'; return d })
+  widgets.forEach((w, i) => colEls[best.pick[i]].appendChild(w))
+  colEls.forEach(c => el.appendChild(c))
+  el.classList.add('balanced')
+}
+let balanceTimer = null
+window.addEventListener('resize', () => {
+  clearTimeout(balanceTimer)
+  balanceTimer = setTimeout(() => { if (balanced?.isConnected) balanceWidgets(balanced) }, 150)
+})
+// web fonts landing after the first layout change card heights
+document.fonts?.ready.then(() => { if (balanced?.isConnected) balanceWidgets(balanced) })
 
 // Multi-column layout, so "where to drop" comes from the widget under the
 // pointer (top half → before it, bottom half → after it), not a single

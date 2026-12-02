@@ -17,6 +17,7 @@ import { applyTheme, setMode } from './theme.js'
 import { initUpdateReload } from './swUpdate.js'
 import { initReceiptBadges } from './receiptViewer.js'
 import { isEditWindowOpen, formatUntil } from './claudeAccess.js'
+import { fetchInbox } from './inbox.js'
 import { isDesktopView, onDesktopViewChange } from './platform.js'
 import { setupPullToRefresh } from './pullToRefresh.js'
 import { netWorthTimeline } from './analysisData.js'
@@ -141,6 +142,8 @@ const state = {
   recurring: [],
   networth: [],
   suggestions: [],
+  inbox: [], // Claude inbox images; null = the 2026-12-02 SQL hasn't been run
+  inboxItem: null, // the inbox image Quick Add is logging from ("Log it myself")
   goals: [],
   projectionEvents: [],
   projectionEventsReady: true, // false until coin_projection_events exists
@@ -186,6 +189,9 @@ async function loadData() {
     // table may not exist yet on an older install, or we're offline — keep
     // whatever's already in memory rather than failing the whole refresh
   }
+  try {
+    state.inbox = await fetchInbox()
+  } catch { /* offline — keep what's in memory */ }
 }
 
 async function loadNetWorth() {
@@ -221,10 +227,13 @@ async function refreshSuggestions() {
   if (!state.session || state.loading || state.view === 'add' || Date.now() - suggestionsCheckedAt < 15000) return
   suggestionsCheckedAt = Date.now()
   try {
-    const next = await fetchSuggestions()
+    const [next, inbox] = await Promise.all([fetchSuggestions(), fetchInbox().catch(() => state.inbox)])
     const key = list => list.map(s => s.id).join(',')
-    if (key(next) === key(state.suggestions)) return
+    // inbox items change status in place when Claude logs them
+    const inboxKey = list => list === null ? 'none' : list.map(i => `${i.id}:${i.status}:${i.claude_note || ''}:${(i.txn_ids || []).length}`).join(',')
+    if (key(next) === key(state.suggestions) && inboxKey(inbox) === inboxKey(state.inbox)) return
     state.suggestions = next
+    state.inbox = inbox
     if (state.view === 'dashboard') render()
   } catch { /* offline or table missing — try again next time */ }
 }
@@ -315,7 +324,7 @@ async function processRecurring() {
 // never sees (or replays) the previous account's data.
 function signedOut() {
   state.session = null
-  Object.assign(state, { delegates: [], txns: [], budgets: [], recurring: [], networth: [], suggestions: [], goals: [], projectionEvents: [], plan: null, editingTxn: null, customizing: false, view: 'dashboard' })
+  Object.assign(state, { delegates: [], txns: [], budgets: [], recurring: [], networth: [], suggestions: [], inbox: [], inboxItem: null, goals: [], projectionEvents: [], plan: null, editingTxn: null, customizing: false, view: 'dashboard' })
   clearCachedData()
   clearUndo()
 }
@@ -323,6 +332,7 @@ function signedOut() {
 function setView(view, opts = {}) {
   state.view = view
   state.editingTxn = opts.editingTxn || null
+  state.inboxItem = opts.inboxItem || null
   render()
 }
 
@@ -352,7 +362,7 @@ async function refreshAndRender(nextView, savedTxn) {
     state.txns = idx === -1
       ? sortByDateDesc([...state.txns, savedTxn])
       : sortByDateDesc([...state.txns.slice(0, idx), savedTxn, ...state.txns.slice(idx + 1)])
-    if (nextView) state.view = nextView
+    if (nextView) { state.view = nextView; state.inboxItem = null }
     state.editingTxn = null
     render()
     loadData().catch(e => toast(e.message || 'Failed to sync'))
@@ -428,6 +438,9 @@ function renderImmediate() {
       onBillsChanged: async () => { await loadData(); render() },
       suggestions: state.suggestions,
       onSuggestionsChanged: async () => { await loadData(); render() },
+      inbox: state.inbox,
+      onInboxChanged: async () => { await loadData(); render() },
+      onLogFromInbox: (item, changed) => { if (changed) loadData().catch(() => {}); setView('add', { inboxItem: item }) },
       goals: state.goals,
       onGoalsChanged: async () => { await loadGoals(); render(); return state.goals },
       plan: state.plan,
@@ -460,6 +473,7 @@ function renderImmediate() {
     }
     renderQuickAdd(host, {
       editingTxn: state.editingTxn,
+      inboxItem: state.inboxItem,
       recurring: state.recurring,
       txns: state.txns,
       onSaved: (stayOnAdd, savedTxn, meta) => {
@@ -548,8 +562,12 @@ function renderImmediate() {
       await loadDelegates()
       render()
     }
-    screen.prepend(banner)
+    // sticky, so it stays in view: the desktop screen is its own scroller, but
+    // on the phone the whole page scrolls, so there it sits above the screen
+    if (desktop) screen.prepend(banner)
+    else app.insertBefore(banner, screen)
   }
+  app.classList.toggle('has-claude-banner', !!editing && !desktop)
 
   const tabbar = document.createElement('div')
   tabbar.className = 'tabbar'

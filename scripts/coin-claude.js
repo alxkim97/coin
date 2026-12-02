@@ -16,9 +16,23 @@
 //   node scripts/coin-claude.js delete <id>               direct (window only)
 // JSON fields: type, amount, date, category, subcategory (vendor), notes,
 // tags, is_credit_card, is_shopee, source_note (suggestions only).
+//
+// Claude inbox (images Alex adds on the Dashboard; needs "Can read the inbox"):
+//   node scripts/coin-claude.js inbox [--all] [--out DIR]   download waiting images
+//   node scripts/coin-claude.js log <inboxId> '<json>' [--suggest]
+//        adds directly while an editing window is open (else suggests), with the
+//        image as the receipt; run once per transaction on a multi-row screen
+//   node scripts/coin-claude.js done <inboxId> [txnId…] [--note 'text']
+//        nothing (more) to log, e.g. already logged; goes in Claude activity
+//   node scripts/coin-claude.js note <inboxId> 'question'   ask Alex, stays waiting
+// Workflow: inbox → look at each file → list --q to check it isn't logged
+// already → log (date from the slip, not the upload time; shop as subcategory)
+// → done after the last row of a multi-row image. Ask about anything
+// unreadable with note instead of guessing.
 
 import { createClient } from '@supabase/supabase-js'
-import { readFileSync, writeFileSync, existsSync } from 'fs'
+import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'fs'
+import { tmpdir } from 'os'
 import { fileURLToPath } from 'url'
 import { dirname, join } from 'path'
 
@@ -37,6 +51,10 @@ const budgetType = (t) => t.type === 'expense' ? (BUDGET_TYPES[t.category] || 'D
 
 const fail = (msg) => { console.error(msg); process.exit(1) }
 const parseJson = (s) => { try { return JSON.parse(s) } catch (e) { fail('Invalid JSON: ' + e.message) } }
+// --name value options; the rest are positional (flags without a value: --all, --suggest)
+const VALUE_OPTS = new Set(['--from', '--to', '--q', '--out', '--note'])
+const opt = (args, name) => { const i = args.indexOf('--' + name); return i >= 0 ? args[i + 1] : undefined }
+const positional = (args) => args.filter((a, i) => !a.startsWith('--') && !VALUE_OPTS.has(args[i - 1]))
 const only = (obj, fields) => Object.fromEntries(fields.filter(f => obj[f] !== undefined).map(f => [f, obj[f]]))
 
 async function connect() {
@@ -50,8 +68,30 @@ async function connect() {
   if (gErr) fail(gErr.message)
   if (!grants.length) fail(`${data.user.email} isn't connected to anyone — the user enters it in Settings → Claude access.`)
   const grant = grants[0]
-  return { supa, me: data.user, grant, owner: grant.owner_id, editOpen: !!grant.edit_until && new Date(grant.edit_until) > new Date() }
+  return { supa, me: data.user, grant, owner: grant.owner_id, editOpen: !!grant.edit_until && new Date(grant.edit_until) > new Date(), inboxOn: !!grant.can_read_inbox }
 }
+
+function requireInbox(ctx) {
+  if (!('can_read_inbox' in ctx.grant)) fail('Claude inbox not set up — the user runs the 2026-12-02 SQL in SUPABASE-SETUP.md.')
+  if (!ctx.inboxOn) fail('Inbox reading is off — ask the user to switch on "Can read the inbox" in Settings → Claude access.')
+}
+
+async function getInbox(ctx, id) {
+  if (!id) fail('Give the inbox id')
+  const { data, error } = await ctx.supa.from('coin_inbox').select('*').eq('id', id).maybeSingle()
+  if (error) fail(error.message)
+  if (!data) fail(`No inbox item ${id} visible to the helper.`)
+  return data
+}
+
+async function setInbox(ctx, id, patch) {
+  const { data, error } = await ctx.supa.from('coin_inbox').update(patch).eq('id', id).select().maybeSingle()
+  if (error) fail(error.message)
+  if (!data) fail(`Couldn't update inbox item ${id} — the helper needs Suggest on or an editing window.`)
+  return data
+}
+
+const localStamp = (iso) => new Date(iso).toLocaleString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })
 
 function requireEdit(ctx) {
   if (!ctx.editOpen) fail('Direct editing is off — ask the user to open a window in Settings → Claude access, or use suggest/suggest-edit/suggest-delete.')
@@ -70,6 +110,7 @@ const commands = {
   async status(ctx) {
     console.log(`Helper: ${ctx.me.email}`)
     console.log(`Suggest: ${ctx.grant.can_suggest ? 'on' : 'off'}`)
+    console.log(`Inbox: ${'can_read_inbox' in ctx.grant ? (ctx.inboxOn ? 'on' : 'off') : 'not set up'}`)
     console.log(`Direct editing: ${ctx.editOpen ? `on until ${new Date(ctx.grant.edit_until).toLocaleString('en-GB')}${ctx.grant.edit_note ? ' — ' + ctx.grant.edit_note : ''}` : 'off'}`)
   },
 
@@ -144,6 +185,82 @@ const commands = {
     const { error } = await ctx.supa.from('coin_transactions').delete().eq('id', id)
     if (error) fail(error.message)
     console.log(`Deleted: ${fmt(target)}`)
+  },
+
+  async inbox(ctx, args) {
+    requireInbox(ctx)
+    let q = ctx.supa.from('coin_inbox').select('*').eq('user_id', ctx.owner).order('created_at')
+    if (args.includes('--all')) q = q.gt('created_at', new Date(Date.now() - 14 * 86400000).toISOString())
+    else q = q.eq('status', 'waiting')
+    const { data, error } = await q
+    if (error) fail(error.message)
+    if (!data.length) { console.log('Inbox empty — nothing waiting.'); return }
+    const out = opt(args, 'out') || join(tmpdir(), 'coin-inbox')
+    mkdirSync(out, { recursive: true })
+    for (const item of data) {
+      console.log(`[${item.id}] ${item.status}  added ${localStamp(item.created_at)}${item.note ? `  note: "${item.note}"` : ''}${item.claude_note ? `  claude_note: "${item.claude_note}"` : ''}${item.txn_ids?.length ? `  txns: ${item.txn_ids.join(' ')}` : ''}`)
+      const { data: blob, error: dlErr } = await ctx.supa.storage.from('receipts').download(item.path)
+      if (dlErr) { console.log(`    download failed: ${dlErr.message}`); continue }
+      const file = join(out, `${item.id}.jpg`)
+      writeFileSync(file, Buffer.from(await blob.arrayBuffer()))
+      console.log(`    ${file}`)
+    }
+    console.log(`${data.length} image(s). ${ctx.editOpen ? 'Editing window open: log adds directly.' : 'No editing window: log makes suggestions.'}`)
+  },
+
+  async log(ctx, args) {
+    requireInbox(ctx)
+    const [id, json] = positional(args)
+    const item = await getInbox(ctx, id)
+    const t = parseJson(json)
+    for (const f of ['type', 'amount', 'date', 'category']) if (t[f] == null || t[f] === '') fail(`Missing ${f}`)
+    if (ctx.editOpen && !args.includes('--suggest')) {
+      const row = { ...only(t, TXN_FIELDS), budget_type: budgetType(t), user_id: ctx.owner, receipt_path: item.path }
+      const { data, error } = await ctx.supa.from('coin_transactions').insert(row).select().single()
+      if (error) fail(error.message)
+      await setInbox(ctx, id, {
+        txn_ids: [...new Set([...(item.txn_ids || []), data.id])],
+        status: 'done', done_at: item.done_at || new Date().toISOString(), claude_note: null,
+      })
+      console.log(`Added from inbox: ${fmt(data)}`)
+    } else {
+      if (!ctx.grant.can_suggest) fail('Suggest is off and no editing window is open — nothing can be logged.')
+      const row = { ...only(t, [...TXN_FIELDS, 'source_note']), budget_type: budgetType(t), user_id: ctx.owner, action: 'add', receipt_path: item.path, inbox_id: item.id }
+      if (!row.source_note) row.source_note = 'From an inbox image'
+      const { data, error } = await ctx.supa.from('coin_suggestions').insert(row).select('id').single()
+      if (error) fail(error.message)
+      if (item.status === 'waiting') await setInbox(ctx, id, { status: 'suggested', claude_note: null })
+      console.log(`Suggested from inbox: ${fmt({ ...row, id: data.id })}`)
+    }
+  },
+
+  async done(ctx, args) {
+    requireInbox(ctx)
+    const [id, ...txnIds] = positional(args)
+    const item = await getInbox(ctx, id)
+    for (const tid of txnIds) {
+      const txn = await getTxn(ctx, tid)
+      if (!txn.receipt_path && ctx.editOpen) {
+        const { error } = await ctx.supa.from('coin_transactions').update({ receipt_path: item.path }).eq('id', tid)
+        if (error) fail(error.message)
+        console.log(`Attached the image as the receipt of ${fmt(txn)}`)
+      }
+    }
+    const note = opt(args, 'note')
+    const data = await setInbox(ctx, id, {
+      status: 'done', done_at: item.done_at || new Date().toISOString(),
+      txn_ids: [...new Set([...(item.txn_ids || []), ...txnIds])],
+      ...(note !== undefined ? { claude_note: note } : {}),
+    })
+    console.log(`Inbox ${id} → done${data.txn_ids.length ? ` (${data.txn_ids.length} transaction(s))` : ''}${data.claude_note ? ` — ${data.claude_note}` : ''}`)
+  },
+
+  async note(ctx, [id, text]) {
+    requireInbox(ctx)
+    await getInbox(ctx, id)
+    if (!text) fail("Give the note text, e.g. note <id> 'Which shop is this?'")
+    await setInbox(ctx, id, { claude_note: text })
+    console.log(`Note left on ${id}: ${text}`)
   },
 }
 
