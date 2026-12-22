@@ -22,7 +22,8 @@
 //   node scripts/coin-claude.js checkins [--n 3]           latest net-worth check-ins with accounts
 //   node scripts/coin-claude.js checkin-set <YYYY-MM-DD> '{"KBANK Savings": 506001.54, ...}'
 //        window only: sets accounts on that date's check-in (made if missing); the
-//        category comes from the account's last check-in, or give {"value":…,"category":"cash"}
+//        category comes from the account's last check-in, or give {"value":…,"category":"cash"};
+//        --id <checkinId> when the date has more than one check-in
 //   node scripts/coin-claude.js bills [--all]              Remind bills (default: active only)
 //   node scripts/coin-claude.js bill-paid <billId> [--date YYYY-MM-DD]
 //        marks a Remind bill paid (window only); log its transaction separately with add,
@@ -63,7 +64,7 @@ const budgetType = (t) => t.type === 'expense' ? (BUDGET_TYPES[t.category] || 'D
 const fail = (msg) => { console.error(msg); process.exit(1) }
 const parseJson = (s) => { try { return JSON.parse(s) } catch (e) { fail('Invalid JSON: ' + e.message) } }
 // --name value options; the rest are positional (flags without a value: --all, --suggest)
-const VALUE_OPTS = new Set(['--from', '--to', '--q', '--out', '--note', '--n', '--date'])
+const VALUE_OPTS = new Set(['--from', '--to', '--q', '--out', '--note', '--n', '--date', '--id'])
 const opt = (args, name) => { const i = args.indexOf('--' + name); return i >= 0 ? args[i + 1] : undefined }
 const positional = (args) => args.filter((a, i) => !a.startsWith('--') && !VALUE_OPTS.has(args[i - 1]))
 const only = (obj, fields) => Object.fromEntries(fields.filter(f => obj[f] !== undefined).map(f => [f, obj[f]]))
@@ -174,7 +175,8 @@ const commands = {
     }
   },
 
-  async 'checkin-set'(ctx, [date, json]) {
+  async 'checkin-set'(ctx, args) {
+    const [date, json] = positional(args)
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date || '')) fail('Give the date, e.g. checkin-set 2026-12-22 \'{"BBANK Savings": 56167}\'')
     if (!ctx.editOpen) fail('Direct editing is off — ask the user to open an editing window.')
     const want = parseJson(json)
@@ -183,7 +185,10 @@ const commands = {
     if (error) fail(error.message)
     const lastCat = {}
     for (const c of [...all].reverse()) for (const i of c.coin_networth_items || []) lastCat[i.name.toLowerCase()] = i.category
-    let checkin = all.find(c => c.date === date)
+    const sameDay = all.filter(c => c.date === date)
+    if (sameDay.length > 1 && !opt(args, 'id')) fail(`${sameDay.length} check-ins on ${date}: pick one with --id (${sameDay.map(c => c.id).join(', ')})`)
+    let checkin = opt(args, 'id') ? sameDay.find(c => c.id === opt(args, 'id')) : sameDay[0]
+    if (opt(args, 'id') && !checkin) fail('No check-in with that id on ' + date)
     if (!checkin) {
       const { data, error: e } = await ctx.supa.from('coin_networth').insert({ user_id: ctx.owner, date, cash: 0, invested: 0 }).select('*').single()
       if (e) fail(e.message)
