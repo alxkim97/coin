@@ -840,3 +840,15 @@
   .desk-search { display: none; }
   .d-btn .lbl { display: none; }
 }
+
+/* Reno page (desktop/reno.js) */
+@media (min-width: 860px) {
+  .view-reno .d-row, .view-reno .d-table-card { margin-top: 14px; }
+  .rn-sec td { background: var(--surface-2); font-weight: 700; font-size: 12px; }
+  .rn-dot { display: inline-block; width: 9px; height: 9px; border-radius: 3px; margin-right: 7px; vertical-align: -1px; }
+  .rn-row { cursor: pointer; }
+  .rn-row:hover td { background: var(--surface-2); }
+  .rn-note { font-size: 11px; color: var(--text3); margin-top: 2px; max-width: 420px; }
+  .rn-dialog { width: min(560px, 92vw); }
+  .rn-dialog select { width: 100%; }
+}

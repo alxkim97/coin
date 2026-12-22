@@ -659,3 +659,65 @@ create policy "delegate update" on coin_networth_items for update
   using (exists (select 1 from coin_networth n where n.id = checkin_id and coin_can_edit(n.user_id)))
   with check (exists (select 1 from coin_networth n where n.id = checkin_id and coin_can_edit(n.user_id)));
 ```
+
+## Reno page (2026-12-22, v0.11.0)
+
+Paste once. Safe to re-run (the starting items go in only while the table is empty). The desktop **Reno** page tracks the Room 806 renovation item by item: my share, what I paid, what is left and when, against the Plan cap and the cash floor. The helper can read and, inside an editing window, add or change items.
+
+```sql
+create table if not exists coin_reno_items (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  sort integer not null default 0,
+  grp text,
+  name text not null,
+  kind text not null default 'bought' check (kind in ('contract', 'bought', 'estimate', 'yearly')),
+  total numeric not null default 0,
+  share numeric not null default 0.7 check (share > 0 and share <= 1),
+  i_paid numeric not null default 0,
+  paid_by text,
+  status text,
+  pay_month date,
+  spread_months integer not null default 1 check (spread_months >= 1),
+  note text,
+  created_at timestamptz not null default now()
+);
+alter table coin_reno_items enable row level security;
+drop policy if exists "own rows" on coin_reno_items;
+create policy "own rows" on coin_reno_items for all
+  using (auth.uid() = user_id) with check (auth.uid() = user_id);
+drop policy if exists "delegate read" on coin_reno_items;
+create policy "delegate read" on coin_reno_items for select using (coin_can_read(user_id));
+drop policy if exists "delegate write" on coin_reno_items;
+create policy "delegate write" on coin_reno_items for all
+  using (coin_can_edit(user_id)) with check (coin_can_edit(user_id));
+
+-- Starting items (22 Dec 2026), only if the table is still empty for you.
+insert into coin_reno_items (user_id, sort, grp, name, kind, total, share, i_paid, paid_by, status, pay_month, spread_months, note)
+select 'aeb93db9-5b0c-4cd9-aefd-1b8a4cc31248'::uuid, v.* from (values
+  (1, 'Contractor (Kob)', 'Stage 1: demolition + wallpaper', 'contract', 35000, 0.7, 35000, 'Me', 'Paid', date '2027-01-01', 1, 'I paid all 35,000 (7 Oct, 9 Oct, 2 Nov); parents give back 10,500'),
+  (2, 'Contractor (Kob)', 'Stage 2: walls, tiles, wiring', 'contract', 25000, 0.7, 25000, 'Me', 'Paid', date '2027-01-01', 1, 'I paid all 25,000 (12-13 Nov); parents give back 7,500'),
+  (3, 'Contractor (Kob)', 'Stage 3: plumbing + paint', 'contract', 25000, 0.7, 17500, 'Me + parents', 'Paid', null, 1, 'My 17,500 on 29 Nov; parents paid 7,500 direct'),
+  (4, 'Contractor (Kob)', 'Stage 4: doors', 'contract', 25000, 0.7, 0, 'Parents first', 'Repay parents', date '2026-12-01', 1, 'Part of the 43,043 repayment'),
+  (5, 'Contractor (Kob)', 'Stage 5: lights + clean-up', 'contract', 20000, 0.7, 0, 'Parents first', 'Repay parents', date '2026-12-01', 1, 'Part of the 43,043 repayment'),
+  (10, 'Appliances', '3 air-conditioners + fridge', 'bought', 69248, 0.7, 0, 'Mom', 'Paid Jun 2026', date '2027-01-01', 6, 'Check: my 27 Jun note says 61,698 (AC 52,978 + fridge 8,720)'),
+  (11, 'Appliances', 'Ceiling and wall lights', 'bought', 6760, 0.7, 0, 'Mom', 'Paid', date '2027-01-01', 6, null),
+  (12, 'Appliances', 'Teka microwave', 'bought', 1990, 0.7, 0, 'Mom', 'Paid', date '2027-01-01', 6, null),
+  (13, 'Appliances', 'IKEA TILLREDA induction hob', 'bought', 3590, 0.7, 0, 'Parents first', 'Ordered', date '2026-12-01', 1, 'Fixed price; part of the 43,043 repayment'),
+  (14, 'Appliances', 'Washer (max 55 cm deep)', 'bought', 12900, 0.7, 0, 'Parents first', 'Ordered', date '2026-12-01', 1, 'Placeholder price (Toshiba); part of the 43,043 repayment'),
+  (15, 'Floor', 'Woodlife SPC 5507, 54 m2', 'bought', 31860, 0.7, 0, 'Mom', 'Deposit paid', date '2027-01-01', 6, 'Deposit 15,930 on 14 Nov, balance after install'),
+  (16, 'Kitchen', 'Counters + hanging cabinet (Kitzcho)', 'bought', 81637, 0.7, 0, 'Mom', 'Paid', date '2027-01-01', 6, 'Includes 2,500 installation'),
+  (17, 'Kitchen', 'Sink, 1 bowl', 'bought', 3790.5, 0.7, 0, 'Mom', 'Paid', date '2027-01-01', 6, null),
+  (18, 'Other', 'Furniture moving and repair', 'bought', 8000, 0.7, 0, 'Mom', 'Paid', date '2027-01-01', 6, null),
+  (19, 'Other', 'Wall tiles + trim', 'bought', 3897, 0.7, 0, 'Mom', 'Paid', date '2027-01-01', 6, null),
+  (30, 'Bathroom', 'Toilet, basin + vanity, shower, water heater, mirror cabinet', 'estimate', 29000, 0.7, 0, null, 'Estimate', date '2027-02-01', 1, 'Works banned 1 Dec - 31 Jan'),
+  (31, 'Furniture', 'Beds + mattresses (2 bedrooms)', 'estimate', 30000, 0.7, 0, null, 'Estimate', date '2027-02-01', 1, null),
+  (32, 'Furniture', 'Curtains / blinds', 'estimate', 12000, 0.7, 0, null, 'Estimate', date '2027-02-01', 1, null),
+  (33, 'Furniture', 'Wardrobes, sofa, dining set, TV stand', 'estimate', 40000, 0.7, 0, null, 'Estimate', date '2027-03-01', 1, null),
+  (34, 'Kitchen', 'Cooker hood + counter wall panel', 'estimate', 9000, 0.7, 0, null, 'Estimate', date '2027-02-01', 1, null),
+  (35, 'Kitchen', 'Kitchenware + extra lamps', 'estimate', 9000, 0.7, 0, null, 'Estimate', date '2027-03-01', 1, null),
+  (36, 'Contingency', 'Left under the 500,000 cap', 'estimate', 17327.5, 0.7, 0, null, 'Reserve', date '2027-03-01', 1, null),
+  (50, 'Condo', 'Condo yearly fee (806, 102, 103, 104)', 'yearly', 30000, 1, 0, 'Me', 'Amount to be agreed', date '2026-12-01', 1, 'I pay all of it, no 70/30; Mom asked 22 Dec, early January')
+) as v(sort, grp, name, kind, total, share, i_paid, paid_by, status, pay_month, spread_months, note)
+where not exists (select 1 from coin_reno_items where user_id = 'aeb93db9-5b0c-4cd9-aefd-1b8a4cc31248'::uuid);
+```

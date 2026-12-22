@@ -465,3 +465,25 @@ export async function deleteNetWorthAccount(name) {
   if (error) throw error
   await resyncCheckins(rows.map(r => r.checkin_id))
 }
+
+/* ── Reno items (desktop Reno page): one row per contract stage, bought item,
+   estimate or yearly fee, with my share and what I paid toward it. ── */
+export async function fetchRenoItems() {
+  const { data, error } = await supa.from('coin_reno_items').select('*').order('sort', { ascending: true }).order('created_at', { ascending: true })
+  if (error) throw error
+  return data
+}
+export async function addRenoItem(item) {
+  const { data, error } = await supa.from('coin_reno_items').insert(item).select().single()
+  if (error) throw error
+  return data
+}
+export async function updateRenoItem(id, patch) {
+  const { data, error } = await supa.from('coin_reno_items').update(patch).eq('id', id).select().single()
+  if (error) throw error
+  return data
+}
+export async function deleteRenoItem(id) {
+  const { error } = await supa.from('coin_reno_items').delete().eq('id', id)
+  if (error) throw error
+}

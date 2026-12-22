@@ -1,6 +1,6 @@
 import './style.css'
 import './desktop.css'
-import { getSession, onAuthChange, fetchTransactions, fetchBudgets, fetchRecurring, addTransaction, claimRecurringPeriod, fetchNetWorth, fetchSuggestions, fetchGoals, fetchProjectionEvents, fetchPlan, sweepOrphanReceipts, fetchDelegates, updateDelegate } from './supabase.js'
+import { getSession, onAuthChange, fetchTransactions, fetchBudgets, fetchRecurring, addTransaction, claimRecurringPeriod, fetchNetWorth, fetchSuggestions, fetchGoals, fetchProjectionEvents, fetchPlan, fetchRenoItems, sweepOrphanReceipts, fetchDelegates, updateDelegate } from './supabase.js'
 import { renderAuth } from './views/auth.js'
 import { renderQuickAdd } from './views/quickAdd.js'
 import { renderTransactions } from './views/transactions.js'
@@ -32,6 +32,7 @@ import { renderSettingsDesktop } from './desktop/settings.js'
 import { renderProjectionDesktop } from './desktop/projection.js'
 import { renderPlanDesktop } from './desktop/plan.js'
 import { renderTaxDesktop } from './desktop/tax.js'
+import { renderRenoDesktop } from './desktop/reno.js'
 import { record as recordUndo, clearUndo, undo, redo, undoLabel, redoLabel, addedAction, editedAction, deletedAction } from './desktop/undo.js'
 
 applyTheme()
@@ -147,6 +148,8 @@ const state = {
   goals: [],
   projectionEvents: [],
   projectionEventsReady: true, // false until coin_projection_events exists
+  renoItems: [],
+  renoReady: true, // false until coin_reno_items exists
   plan: null, // the one coin_plan row (Plan page + phone Plan card)
   planReady: true, // false until coin_plan exists
   delegates: [], // Claude helper accounts (Settings → Claude access)
@@ -161,7 +164,7 @@ const state = {
 
 // Desktop-only destinations — the phone tab bar has no slot for them, so a
 // window shrunk below the breakpoint while on one falls back to Dashboard.
-const DESKTOP_ONLY_VIEWS = new Set(['projection', 'plan', 'tax'])
+const DESKTOP_ONLY_VIEWS = new Set(['projection', 'plan', 'reno', 'tax'])
 let refocusSearch = false
 
 async function loadData() {
@@ -247,6 +250,16 @@ async function loadPlan() {
   } catch {
     state.plan = null // coin_plan not created yet — the Plan page shows the setup note
     state.planReady = false
+  }
+}
+
+async function loadRenoItems() {
+  try {
+    state.renoItems = await fetchRenoItems()
+    state.renoReady = true
+  } catch {
+    state.renoItems = [] // coin_reno_items not created yet — the Reno page shows the setup note
+    state.renoReady = false
   }
 }
 
@@ -537,6 +550,18 @@ function renderImmediate() {
       txns: state.txns,
       onPlanChanged: async () => { await loadPlan(); render() },
     })
+  } else if (state.view === 'reno') {
+    renderRenoDesktop(screen, {
+      items: state.renoItems,
+      ready: state.renoReady,
+      plan: state.plan,
+      budgets: state.budgets,
+      recurring: state.recurring,
+      events: state.projectionEvents,
+      networth: state.networth,
+      txns: state.txns,
+      onItemsChanged: async () => { await loadRenoItems(); render() },
+    })
   } else if (state.view === 'tax') {
     renderTaxDesktop(screen, { txns: state.txns })
   } else if (state.view === 'ask') {
@@ -593,6 +618,7 @@ function renderImmediate() {
       <div class="nav-label">Planning</div>
       ${tab('budget', 'budget', desktop ? 'Budget &amp; Limits' : 'Budget')}
       ${tab('plan', 'flag', 'Plan', 'tab-desktop-only')}
+      ${tab('reno', 'hammer', 'Reno', 'tab-desktop-only')}
       ${tab('projection', 'activity', 'Projection', 'tab-desktop-only')}
       ${tab('tax', 'fileText', 'Tax Calculator', 'tab-desktop-only')}
       <div class="nav-label">Analysis</div>
@@ -733,6 +759,7 @@ async function loadEverything() {
     await loadGoals()
     await loadProjectionEvents()
     await loadPlan()
+    await loadRenoItems()
     await loadDelegates()
   } catch (e) {
     toast(e.message || 'Failed to load data')
