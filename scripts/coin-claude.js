@@ -17,6 +17,17 @@
 // JSON fields: type, amount, date, category, subcategory (vendor), notes,
 // tags, is_credit_card, is_shopee, source_note (suggestions only).
 //
+// Read-only views (needs the 2026-12-22 SQL):
+//   node scripts/coin-claude.js plan | budgets | goals | events
+//   node scripts/coin-claude.js checkins [--n 3]           latest net-worth check-ins with accounts
+//   node scripts/coin-claude.js checkin-set <YYYY-MM-DD> '{"KBANK Savings": 506001.54, ...}'
+//        window only: sets accounts on that date's check-in (made if missing); the
+//        category comes from the account's last check-in, or give {"value":…,"category":"cash"}
+//   node scripts/coin-claude.js bills [--all]              Remind bills (default: active only)
+//   node scripts/coin-claude.js bill-paid <billId> [--date YYYY-MM-DD]
+//        marks a Remind bill paid (window only); log its transaction separately with add,
+//        or not at all when a statement line already logged it
+//
 // Claude inbox (images Alex adds on the Dashboard; needs "Can read the inbox"):
 //   node scripts/coin-claude.js inbox [--all] [--out DIR]   download waiting images
 //   node scripts/coin-claude.js log <inboxId> '<json>' [--suggest]
@@ -52,7 +63,7 @@ const budgetType = (t) => t.type === 'expense' ? (BUDGET_TYPES[t.category] || 'D
 const fail = (msg) => { console.error(msg); process.exit(1) }
 const parseJson = (s) => { try { return JSON.parse(s) } catch (e) { fail('Invalid JSON: ' + e.message) } }
 // --name value options; the rest are positional (flags without a value: --all, --suggest)
-const VALUE_OPTS = new Set(['--from', '--to', '--q', '--out', '--note'])
+const VALUE_OPTS = new Set(['--from', '--to', '--q', '--out', '--note', '--n', '--date'])
 const opt = (args, name) => { const i = args.indexOf('--' + name); return i >= 0 ? args[i + 1] : undefined }
 const positional = (args) => args.filter((a, i) => !a.startsWith('--') && !VALUE_OPTS.has(args[i - 1]))
 const only = (obj, fields) => Object.fromEntries(fields.filter(f => obj[f] !== undefined).map(f => [f, obj[f]]))
@@ -69,6 +80,13 @@ async function connect() {
   if (!grants.length) fail(`${data.user.email} isn't connected to anyone — the user enters it in Settings → Claude access.`)
   const grant = grants[0]
   return { supa, me: data.user, grant, owner: grant.owner_id, editOpen: !!grant.edit_until && new Date(grant.edit_until) > new Date(), inboxOn: !!grant.can_read_inbox }
+}
+
+async function dump(ctx, table, order) {
+  const { data, error } = await order(ctx.supa.from(table).select('*').eq('user_id', ctx.owner))
+  if (error) fail(error.message)
+  if (!data.length) console.log(`Nothing visible in ${table} (empty, or the 2026-12-22 SQL is not run yet).`)
+  else console.log(JSON.stringify(data, null, 2))
 }
 
 function requireInbox(ctx) {
@@ -131,6 +149,88 @@ const commands = {
     const rows = needle ? all.filter(t => [t.category, t.subcategory, t.notes, ...(t.tags || [])].join(' ').toLowerCase().includes(needle)) : all
     if (args.includes('--json')) console.log(JSON.stringify(rows, null, 2))
     else { rows.forEach(t => console.log(fmt(t))); console.log(`${rows.length} transaction(s)`) }
+  },
+
+  async plan(ctx) {
+    const { data, error } = await ctx.supa.from('coin_plan').select('*').eq('user_id', ctx.owner)
+    if (error) fail(error.message)
+    if (!data.length) fail('No plan visible — is the 2026-12-22 SQL run?')
+    console.log(JSON.stringify(data[0], null, 2))
+  },
+
+  async budgets(ctx) { await dump(ctx, 'coin_budgets', q => q.order('category')) },
+  async goals(ctx) { await dump(ctx, 'coin_goals', q => q.order('created_at')) },
+  async events(ctx) { await dump(ctx, 'coin_projection_events', q => q.order('start_month')) },
+
+  async checkins(ctx, args) {
+    const n = Number(opt(args, 'n') || 3)
+    const { data, error } = await ctx.supa.from('coin_networth').select('*, coin_networth_items(*)')
+      .eq('user_id', ctx.owner).order('date', { ascending: false }).limit(n)
+    if (error) fail(error.message)
+    if (!data.length) fail('No check-ins visible — is the 2026-12-22 SQL run?')
+    for (const c of data) {
+      console.log(`${c.date}  cash ฿${c.cash}  invested ฿${c.invested}${c.notes ? '  — ' + c.notes : ''}  [${c.id}]`)
+      for (const i of c.coin_networth_items || []) console.log(`    ${i.category.padEnd(9)} ${i.name}: ฿${i.value}`)
+    }
+  },
+
+  async 'checkin-set'(ctx, [date, json]) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date || '')) fail('Give the date, e.g. checkin-set 2026-12-22 \'{"BBANK Savings": 56167}\'')
+    if (!ctx.editOpen) fail('Direct editing is off — ask the user to open an editing window.')
+    const want = parseJson(json)
+    const { data: all, error } = await ctx.supa.from('coin_networth').select('*, coin_networth_items(*)')
+      .eq('user_id', ctx.owner).order('date', { ascending: false })
+    if (error) fail(error.message)
+    const lastCat = {}
+    for (const c of [...all].reverse()) for (const i of c.coin_networth_items || []) lastCat[i.name.toLowerCase()] = i.category
+    let checkin = all.find(c => c.date === date)
+    if (!checkin) {
+      const { data, error: e } = await ctx.supa.from('coin_networth').insert({ user_id: ctx.owner, date, cash: 0, invested: 0 }).select('*').single()
+      if (e) fail(e.message)
+      checkin = { ...data, coin_networth_items: [] }
+      console.log(`New check-in ${date} [${checkin.id}]`)
+    }
+    for (const [name, v] of Object.entries(want)) {
+      const value = Number(typeof v === 'object' ? v.value : v)
+      const category = (typeof v === 'object' && v.category) || lastCat[name.toLowerCase()]
+      if (!Number.isFinite(value)) fail(`${name}: not a number`)
+      if (!['cash', 'invested', 'insurance'].includes(category)) fail(`${name}: unknown account — give {"value": …, "category": "cash|invested|insurance"}`)
+      const have = checkin.coin_networth_items.find(i => i.name.toLowerCase() === name.toLowerCase())
+      const r = have
+        ? await ctx.supa.from('coin_networth_items').update({ value }).eq('id', have.id)
+        : await ctx.supa.from('coin_networth_items').insert({ checkin_id: checkin.id, name, category, value })
+      if (r.error) fail(`${name}: ${r.error.message}`)
+      console.log(`${have ? 'Updated' : 'Added'}  ${category.padEnd(9)} ${name}: ฿${value}${have ? ` (was ฿${have.value})` : ''}`)
+    }
+    const { data: items, error: iErr } = await ctx.supa.from('coin_networth_items').select('category, value').eq('checkin_id', checkin.id)
+    if (iErr) fail(iErr.message)
+    const sum = cat => Math.round(items.filter(i => i.category === cat).reduce((s, i) => s + Number(i.value), 0) * 100) / 100
+    const { error: uErr } = await ctx.supa.from('coin_networth').update({ cash: sum('cash'), invested: sum('invested') }).eq('id', checkin.id)
+    if (uErr) fail(uErr.message)
+    console.log(`Check-in ${date}: cash ฿${sum('cash')}  invested ฿${sum('invested')}  insurance ฿${sum('insurance')}`)
+  },
+
+  async bills(ctx, args) {
+    let q = ctx.supa.from('coin_recurring').select('*').eq('user_id', ctx.owner).order('next_due')
+    if (!args.includes('--all')) q = q.eq('active', true)
+    const { data, error } = await q
+    if (error) fail(error.message)
+    for (const r of data) {
+      const n = r.installments_total ? ` ${r.installments_paid || 0}/${r.installments_total}` : ''
+      console.log(`${r.next_due || '—'}  ${r.mode.padEnd(6)} ${r.type === 'income' ? '+' : '-'}฿${r.amount} ${r.category}${r.subcategory ? ' / ' + r.subcategory : ''}${r.notes ? ' — ' + r.notes : ''}  (${r.frequency || 'once'}${n}${r.active ? '' : ', off'})  [${r.id}]`)
+    }
+    console.log(`${data.length} bill(s)`)
+  },
+
+  async 'bill-paid'(ctx, args) {
+    const [id] = positional(args)
+    if (!id) fail('Give the bill id (see: bills)')
+    if (!ctx.editOpen) fail('Direct editing is off — ask the user to open an editing window.')
+    const date = opt(args, 'date') || new Date().toLocaleDateString('sv-SE')
+    const { data, error } = await ctx.supa.rpc('coin_mark_bill_paid', { bill_id: id, paid_on: date })
+    if (error) fail(error.message)
+    const n = data.installments_total ? ` (${data.installments_paid}/${data.installments_total})` : ''
+    console.log(`Marked paid on ${date}: ${data.category}${data.subcategory ? ' / ' + data.subcategory : ''} ฿${data.amount}${n} → ${data.active ? 'next due ' + data.next_due : 'finished, switched off'}`)
   },
 
   async suggest(ctx, [json]) {

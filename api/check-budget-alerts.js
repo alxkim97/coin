@@ -1,5 +1,6 @@
 import { createClient } from '@supabase/supabase-js'
 import webpush from 'web-push'
+import { cardDueWarning } from '../src/cardDue.js'
 
 // ESM, like api/ask.js — Coin's package.json has "type": "module".
 // Runs daily via Vercel Cron (see vercel.json). Same auth shape as
@@ -49,7 +50,6 @@ export default async function handler(req, res) {
   const { data: budgets, error: budgetsErr } = await supa
     .from('coin_budgets').select('*').in('user_id', userIds).gt('monthly_limit', 0)
   if (budgetsErr) { res.status(500).json({ error: budgetsErr.message }); return }
-  if (!budgets?.length) { res.status(200).json({ sent: 0, note: 'no budgets set' }); return }
 
   // Paged — Supabase returns at most 1000 rows per request. Up to today only,
   // so future-dated entries don't count toward this month's spend yet.
@@ -83,7 +83,7 @@ export default async function handler(req, res) {
   }
 
   const toAlert = []
-  for (const b of budgets) {
+  for (const b of budgets || []) {
     const key = `${b.user_id}::${b.category}`
     const limit = Number(b.monthly_limit)
     if (limit <= 0) continue
@@ -96,7 +96,41 @@ export default async function handler(req, res) {
     const dedupeKeys = over ? [b.category + OVER_SUFFIX, b.category] : [b.category]
     toAlert.push({ user_id: b.user_id, category: b.category, pct, over, dedupeKeys })
   }
-  if (!toAlert.length) { res.status(200).json({ sent: 0, note: 'nothing new crossed 90% or 100% this month' }); return }
+  for (const a of toAlert) {
+    a.month = month
+    a.title = 'Coin — Budget Alert'
+    a.body = a.over
+      ? `${a.category} is over budget this month (${Math.round(a.pct)}%).`
+      : `${a.category} is at ${Math.round(a.pct)}% of its budget this month.`
+  }
+
+  // Card due: once per due date, from the first daily run inside the warning
+  // window (Plan → card due day / warn days). Same dedupe table, keyed by date.
+  const { data: plans, error: plansErr } = await supa.from('coin_plan').select('*').in('user_id', userIds)
+  if (!plansErr) {
+    const { data: sentCard } = await supa.from('coin_budget_alerts_sent').select('user_id, category').like('category', 'card-due::%')
+    const sentCardSet = new Set((sentCard || []).map(a => `${a.user_id}::${a.category}`))
+    for (const plan of plans || []) {
+      const peek = cardDueWarning(plan, [], today)
+      if (!peek) continue
+      const key = `card-due::${peek.dueDate}`
+      if (sentCardSet.has(`${plan.user_id}::${key}`)) continue
+      const { data: cardTx, error: cardErr } = await supa.from('coin_transactions')
+        .select('date, type, amount, is_credit_card').eq('user_id', plan.user_id).eq('is_credit_card', true)
+        .gte('date', peek.cycleFrom).lte('date', peek.cycleTo)
+      if (cardErr) continue
+      const w = cardDueWarning(plan, cardTx, today)
+      const [y, m, d] = w.dueDate.split('-')
+      const when = w.daysLeft === 0 ? 'today' : w.daysLeft === 1 ? 'tomorrow' : `in ${w.daysLeft} days`
+      toAlert.push({
+        user_id: plan.user_id, month: w.dueDate.slice(0, 7), dedupeKeys: [key],
+        title: 'Coin — Card bill due',
+        body: `Card bill due ${when} (${d}/${m}/${y.slice(2)})${w.amount > 0 ? `, about ฿${w.amount.toLocaleString('en-US')}` : ''}. Top up the autopay account to the full statement amount.`,
+      })
+    }
+  }
+
+  if (!toAlert.length) { res.status(200).json({ sent: 0, note: 'nothing new to alert' }); return }
 
   const subsByUser = new Map()
   for (const s of subs) {
@@ -109,12 +143,7 @@ export default async function handler(req, res) {
   for (const alert of toAlert) {
     const userSubs = subsByUser.get(alert.user_id) || []
     if (!userSubs.length) continue
-    const payload = JSON.stringify({
-      title: 'Coin — Budget Alert',
-      body: alert.over
-        ? `${alert.category} is over budget this month (${Math.round(alert.pct)}%).`
-        : `${alert.category} is at ${Math.round(alert.pct)}% of its budget this month.`,
-    })
+    const payload = JSON.stringify({ title: alert.title, body: alert.body })
 
     let delivered = false
     for (const sub of userSubs) {
@@ -129,7 +158,7 @@ export default async function handler(req, res) {
         }
       }
     }
-    if (delivered) for (const category of alert.dedupeKeys) dedupeRows.push({ user_id: alert.user_id, category, month })
+    if (delivered) for (const category of alert.dedupeKeys) dedupeRows.push({ user_id: alert.user_id, category, month: alert.month })
   }
 
   if (dedupeRows.length) {

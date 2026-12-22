@@ -9,6 +9,7 @@ import { openNetWorthCheckins } from '../netWorthCheckins.js'
 import { openGoals } from '../goalsDialog.js'
 import { netWorthTimeline, goalProgress } from '../analysisData.js'
 import { billsDue } from '../recurringReminders.js'
+import { cardDueBannerHtml } from '../cardDueBanner.js'
 import { openMarkPaidDialog } from '../markPaidDialog.js'
 import { suggestionRowsHtml, wireSuggestionActions } from '../suggestions.js'
 import { inboxBodyHtml, inboxWaitingCount, wireInbox } from '../inbox.js'
@@ -99,6 +100,8 @@ export function renderDashboardDesktop(container, opts) {
         <button class="d-btn" id="dReset">Reset layout</button>
         <button class="d-btn-primary" id="dDone">Done</button>
       </div>` : ''}
+
+    ${cardDueBannerHtml(opts.plan, txns)}
 
     <div class="d-kpis">
       ${kpiHtml({ kind: 'income', icon: 'trendingUp', label: 'Income', value: formatMoney(income), valueClass: 'pos', sub: `${incomeTx.length} transaction${incomeTx.length === 1 ? '' : 's'}` })}

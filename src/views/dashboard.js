@@ -7,6 +7,7 @@ import { openNetWorthCheckins } from '../netWorthCheckins.js'
 import { openGoals } from '../goalsDialog.js'
 import { netWorthTimeline, goalProgress } from '../analysisData.js'
 import { billsDue } from '../recurringReminders.js'
+import { cardDueBannerHtml } from '../cardDueBanner.js'
 import { livingMonth, renoStatus, keyOf } from '../planData.js'
 import { openMarkPaidDialog } from '../markPaidDialog.js'
 import { suggestionRowsHtml, wireSuggestionActions } from '../suggestions.js'
@@ -159,6 +160,8 @@ export function renderDashboard(container, opts) {
         </div>
       </div>
     </div>
+
+    ${cardDueBannerHtml(plan, txns)}
 
     ${customizing ? `
       <div class="card customize-bar">

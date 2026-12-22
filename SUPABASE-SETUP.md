@@ -424,7 +424,7 @@ create trigger coin_transactions_delegate_log after insert or update or delete o
   for each row execute function coin_log_delegate_change();
 ```
 
-Lets Claude help log and fix transactions **through its own Coin account**, never your login. Settings → Claude access connects that account and controls it: **Suggest** (read transactions and propose adds/edits/deletes you Accept or Decline on the Dashboard) and **Direct editing** for a window you choose (1 hour, rest of today, 24 hours) — when the window ends the database itself refuses its writes. Every direct change shows in Settings → Claude activity with an Undo button. The helper account sees transactions and suggestions only — not budgets, net worth, goals, receipts, or settings. Removing it in Settings revokes everything immediately.
+Lets Claude help log and fix transactions **through its own Coin account**, never your login. Settings → Claude access connects that account and controls it: **Suggest** (read transactions and propose adds/edits/deletes you Accept or Decline on the Dashboard) and **Direct editing** for a window you choose (1 hour, rest of today, 24 hours) — when the window ends the database itself refuses its writes. Every direct change shows in Settings → Claude activity with an Undo button. The helper account sees transactions and suggestions only — not budgets, net worth, goals, receipts, or settings (until the 2026-12-22 block below, which adds read-only access to those). Removing it in Settings revokes everything immediately.
 
 Setup: create the helper account (sign out, "Create one", use an address like `you+claude@gmail.com`), sign back in as yourself, connect it in Settings, then run `node scripts/save-session.js` **yourself** and sign in as the helper — the script refuses to save your main account.
 
@@ -570,4 +570,92 @@ Dashboard → Storage → Policies instead (same condition).
 ```sql
 select policyname from pg_policies where schemaname = 'public' and tablename = 'coin_inbox' order by 1;
 select policyname from pg_policies where schemaname = 'storage' and policyname = 'coin inbox delegate read';
+```
+
+## Claude helper reads everything + marks bills paid (2026-12-22)
+
+Paste only this block. Safe to re-run. Needs the 2026-10-10 "Claude access" block first.
+
+The helper may now **read** your budgets, bills, net-worth check-ins (with their accounts), goals,
+projection events and Plan, while it can suggest or has an editing window. It still cannot change
+any of them. The only new write is `coin_mark_bill_paid`: inside an editing window it can mark a
+Remind bill paid (due date moves on, installment count goes up, a finished installment plan
+switches off), which is what it does when a statement shows the charge, e.g. J.I.B. on the card.
+Push subscriptions, alert history and Claude activity stay owner-only.
+
+```sql
+drop policy if exists "delegate read" on coin_budgets;
+create policy "delegate read" on coin_budgets for select using (coin_can_read(user_id));
+drop policy if exists "delegate read" on coin_recurring;
+create policy "delegate read" on coin_recurring for select using (coin_can_read(user_id));
+drop policy if exists "delegate read" on coin_networth;
+create policy "delegate read" on coin_networth for select using (coin_can_read(user_id));
+drop policy if exists "delegate read" on coin_networth_items;
+create policy "delegate read" on coin_networth_items for select
+  using (exists (select 1 from coin_networth n where n.id = checkin_id and coin_can_read(n.user_id)));
+drop policy if exists "delegate read" on coin_goals;
+create policy "delegate read" on coin_goals for select using (coin_can_read(user_id));
+drop policy if exists "delegate read" on coin_projection_events;
+create policy "delegate read" on coin_projection_events for select using (coin_can_read(user_id));
+drop policy if exists "delegate read" on coin_plan;
+create policy "delegate read" on coin_plan for select using (coin_can_read(user_id));
+
+-- Same rule as the app's Mark paid (computeMarkPaid): next due = paid date + one period,
+-- clamped to month end; the transaction itself is logged separately (helper `add`).
+create or replace function coin_mark_bill_paid(bill_id uuid, paid_on date) returns coin_recurring
+language plpgsql security definer set search_path = public as $$
+declare r coin_recurring; paid integer; step interval;
+begin
+  select * into r from coin_recurring where id = bill_id;
+  if r.id is null then raise exception 'No such bill'; end if;
+  if auth.uid() is distinct from r.user_id and not coin_can_edit(r.user_id) then
+    raise exception 'No editing window open';
+  end if;
+  if r.mode <> 'remind' or not r.active then raise exception 'Not an active Remind bill'; end if;
+  paid := coalesce(r.installments_paid, 0) + 1;
+  step := case r.frequency when 'daily' then interval '1 day' when 'weekly' then interval '7 days'
+    when 'quarterly' then interval '3 months' when 'annually' then interval '12 months' else interval '1 month' end;
+  update coin_recurring set
+    next_due = (paid_on + step)::date,
+    installments_paid = paid,
+    active = not (r.installments_total is not null and paid >= r.installments_total)
+  where id = bill_id returning * into r;
+  return r;
+end $$;
+revoke all on function coin_mark_bill_paid(uuid, date) from public, anon;
+grant execute on function coin_mark_bill_paid(uuid, date) to authenticated;
+```
+
+Helper commands: `plan`, `checkins [--n 3]`, `bills [--all]`, `events`, `budgets`, `goals`,
+`bill-paid <billId> [--date YYYY-MM-DD]`.
+
+## Card due warning + helper fills check-ins (2026-12-22, v0.10.0)
+
+Paste only this block. Safe to re-run. Needs the Plan page and the 2026-12-22 helper block first.
+
+- **Card due warning:** Plan settings get *Card statement day* (10), *Card due day* (25) and *Warn days
+  before due* (3). From 3 days before the due date both dashboards show a banner with the card spending
+  logged for that statement cycle, and the daily cron (18:00 Bangkok) sends one push notification per
+  due date. Empty *Card due day* switches it off.
+- **Check-ins from statements:** inside an editing window the helper may add or change net-worth
+  check-ins and their accounts (`checkin-set`), so balances read off bank statements land in Coin
+  without retyping. It still cannot delete them.
+
+```sql
+alter table coin_plan add column if not exists card_statement_day integer default 10;
+alter table coin_plan add column if not exists card_due_day integer default 25;
+alter table coin_plan add column if not exists card_warn_days integer default 3;
+
+drop policy if exists "delegate insert" on coin_networth;
+create policy "delegate insert" on coin_networth for insert with check (coin_can_edit(user_id));
+drop policy if exists "delegate update" on coin_networth;
+create policy "delegate update" on coin_networth for update
+  using (coin_can_edit(user_id)) with check (coin_can_edit(user_id));
+drop policy if exists "delegate insert" on coin_networth_items;
+create policy "delegate insert" on coin_networth_items for insert
+  with check (exists (select 1 from coin_networth n where n.id = checkin_id and coin_can_edit(n.user_id)));
+drop policy if exists "delegate update" on coin_networth_items;
+create policy "delegate update" on coin_networth_items for update
+  using (exists (select 1 from coin_networth n where n.id = checkin_id and coin_can_edit(n.user_id)))
+  with check (exists (select 1 from coin_networth n where n.id = checkin_id and coin_can_edit(n.user_id)));
 ```

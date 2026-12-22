@@ -1569,3 +1569,21 @@ label:first-child { margin-top: 0; }
   display: flex; align-items: center; gap: 6px; margin: -4px 0 12px; padding: 8px 12px; border-radius: 12px;
   background: var(--accent-weak); color: var(--accent-ink); font-size: 13px; font-weight: 500;
 }
+
+/* Card-due warning (cardDueBanner.js), both dashboards */
+.card-due-banner {
+  display: flex; align-items: center; gap: 12px; padding: 12px 14px; margin: 0 0 12px;
+  border-radius: 14px; border: 1px solid color-mix(in srgb, var(--amber) 45%, transparent);
+  background: color-mix(in srgb, var(--amber) 14%, transparent); color: var(--text);
+}
+.card-due-banner.urgent {
+  border-color: color-mix(in srgb, var(--red) 55%, transparent);
+  background: color-mix(in srgb, var(--red) 14%, transparent);
+}
+.card-due-icon { display: grid; place-items: center; width: 38px; height: 38px; flex: none; border-radius: 10px;
+  background: color-mix(in srgb, var(--amber) 22%, transparent); color: var(--amber); }
+.card-due-banner.urgent .card-due-icon { background: color-mix(in srgb, var(--red) 22%, transparent); color: var(--red); }
+.card-due-main { flex: 1; min-width: 0; }
+.card-due-title { display: flex; align-items: center; gap: 5px; font-weight: 700; font-size: 14px; }
+.card-due-sub { font-size: 12px; opacity: .8; margin-top: 2px; line-height: 1.4; }
+.card-due-amt { font-weight: 800; font-size: 17px; font-variant-numeric: tabular-nums; white-space: nowrap; }

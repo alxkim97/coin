@@ -192,7 +192,7 @@ function drawChart(container, m, floor) {
 }
 
 /* ── Plan settings ── */
-const FIELDS = [
+const ALL_FIELDS = [
   { k: 'name', label: 'Plan name', type: 'text' },
   { k: 'start_month', label: 'First month', type: 'month' },
   { k: 'months', label: 'Months', type: 'number', step: 1 },
@@ -207,10 +207,15 @@ const FIELDS = [
   { k: 'invest_return', label: 'Investment growth % / year', type: 'number', step: 0.5, pctField: true },
   { k: 'card_topup_day', label: 'Card top-up reminder (day)', type: 'number', step: 1, hint: 'Blank = no reminder' },
   { k: 'card_note', label: 'Reminder text', type: 'text' },
+  { k: 'card_statement_day', label: 'Card statement day', type: 'number', step: 1, hint: 'KBank closes on the 10th', needs: 'card_due_day' },
+  { k: 'card_due_day', label: 'Card due day', type: 'number', step: 1, hint: 'Blank = no due warning', needs: 'card_due_day' },
+  { k: 'card_warn_days', label: 'Warn days before due', type: 'number', step: 1, hint: 'Dashboard + notification', needs: 'card_due_day' },
 ]
 
 function renderSettings(container, opts) {
   const { plan, networth, onPlanChanged } = opts
+  // card-due fields need the 2026-12-22 SQL; hide them until the columns exist
+  const FIELDS = ALL_FIELDS.filter(f => !f.needs || !plan || f.needs in plan)
   const latest = netWorthTimeline(networth).at(-1)
   const p = plan || {
     name: 'Plan', start_month: keyOf(new Date()) + '-01', months: 36, monthly_income: 0, cash_floor: 0, reno_cap: null,
@@ -250,6 +255,8 @@ function renderSettings(container, opts) {
     for (const k of ['monthly_income', 'cash_floor', 'start_cash', 'start_invested', 'start_insurance', 'insurance_growth', 'savings_rate', 'invest_return']) row[k] ??= 0
     row.name ||= 'Plan'
     if (row.card_topup_day != null && !(row.card_topup_day >= 1 && row.card_topup_day <= 28)) { toast('Reminder day must be 1 to 28'); return }
+    for (const k of ['card_statement_day', 'card_due_day']) if (row[k] != null && !(row[k] >= 1 && row[k] <= 31)) { toast('Card days must be 1 to 31'); return }
+    if (row.card_warn_days != null && !(row.card_warn_days >= 0 && row.card_warn_days <= 14)) { toast('Warn days must be 0 to 14'); return }
     e.currentTarget.disabled = true
     try {
       await savePlan(row)
